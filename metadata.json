@@ -1,0 +1,6 @@
+{
+  "name": "Invest Pro",
+  "description": "Invest Pro investment platform with balance ledger, deposit and withdrawal requests, daily percentage calculator, help center, and super admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
