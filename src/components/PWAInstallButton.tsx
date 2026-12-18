@@ -65,8 +65,25 @@ export function PWAInstallButton({
       ? 'Download Invest Pro App'
       : 'Download App');
 
-  const currentUrl =
-    typeof window !== 'undefined' ? window.location.href : '/';
+  const { currentUrl, isDevPreviewHost, sharedBrowserUrl } = (() => {
+    if (typeof window === 'undefined') {
+      return {
+        currentUrl: '/',
+        isDevPreviewHost: false,
+        sharedBrowserUrl: '/',
+      };
+    }
+    const url = new URL(window.location.href);
+    const isDevHost = url.hostname.startsWith('ais-dev-');
+    if (isDevHost) {
+      url.hostname = url.hostname.replace(/^ais-dev-/, 'ais-pre-');
+    }
+    return {
+      currentUrl: window.location.href,
+      isDevPreviewHost: isDevHost,
+      sharedBrowserUrl: url.toString(),
+    };
+  })();
 
   const renderTrigger = () => {
     if (variant === 'compact') {
@@ -204,10 +221,13 @@ export function PWAInstallButton({
                     Step 1: Open in Full Browser Tab to Install
                   </p>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Browser app installation requires opening Invest Pro outside the preview frame. Tap below to open directly in your browser, then tap <strong>Download App</strong> or use your browser menu.
+                    Browser app installation requires opening Invest Pro outside the preview frame.
+                    {isDevPreviewHost
+                      ? ' Use your public Shared/Published App link so external browsers do not block the preview session.'
+                      : ' Tap below to open directly in your browser, then tap Download App or use your browser menu.'}
                   </p>
                   <a
-                    href={currentUrl}
+                    href={isDevPreviewHost ? sharedBrowserUrl : currentUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#126BBA] hover:bg-[#0F5A9E] text-white text-xs font-semibold transition-colors"

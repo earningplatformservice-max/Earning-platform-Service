@@ -33,6 +33,9 @@ export function ShareView({
   const shareUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const url = new URL(window.location.origin);
+    if (url.hostname.startsWith('ais-dev-')) {
+      url.hostname = url.hostname.replace(/^ais-dev-/, 'ais-pre-');
+    }
     if (effectiveCode) {
       url.searchParams.set('ref', effectiveCode);
     }
