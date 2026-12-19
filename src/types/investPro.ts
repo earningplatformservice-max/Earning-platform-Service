@@ -9,6 +9,7 @@ export type NavSection =
   | 'transfers'
   | 'calculator'
   | 'share'
+  | 'drive'
   | 'chat'
   | 'help'
   | 'admin';

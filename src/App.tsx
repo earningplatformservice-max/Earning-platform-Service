@@ -4,10 +4,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { AdminView } from './components/AdminView';
 import { AuthGate } from './components/AuthGate';
 import { CalculatorView } from './components/CalculatorView';
 import { DashboardView } from './components/DashboardView';
+import { GoogleDriveView } from './components/GoogleDriveView';
 import { HelpCenterView } from './components/HelpCenterView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ShareView } from './components/ShareView';
@@ -16,25 +18,25 @@ import { SupportChatView } from './components/SupportChatView';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import { TopBar } from './components/TopBar';
 import { TransfersView } from './components/TransfersView';
+import { auth } from './lib/firebase';
 import {
-  apiChangeAdminPassword,
-  apiGetAdminStatus,
-  AuthResponse,
-} from './types/auth';
+  addAdminAccountFirestore,
+  approveRequestFirestore,
+  fetchWorkspaceData,
+  rejectRequestFirestore,
+  removeAdminAccountFirestore,
+  resetLedgerFirestore,
+  saveRateFirestore,
+  submitDepositFirestore,
+  submitHelpFirestore,
+  submitWithdrawalFirestore,
+  syncFirebaseUserAccount,
+  toggleAutoProfitFirestore,
+} from './lib/firestoreService';
+import { clearDriveAccessToken } from './lib/googleDriveAuth';
+import { UserAccount } from './types/auth';
 import {
   AdminOverviewData,
-  apiAddAdminAccount,
-  apiApproveRequest,
-  apiGetAdminOverview,
-  apiGetDashboard,
-  apiRejectRequest,
-  apiRemoveAdminAccount,
-  apiResetLedger,
-  apiSaveRate,
-  apiSubmitDeposit,
-  apiSubmitHelp,
-  apiSubmitWithdrawal,
-  apiToggleAutoProfit,
   DEFAULT_INVEST_DATA,
   InvestProData,
   NavSection,
@@ -42,12 +44,12 @@ import {
 } from './types/investPro';
 
 export default function App() {
-  const [authSession, setAuthSession] = useState<AuthResponse | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [data, setData] = useState<InvestProData>(DEFAULT_INVEST_DATA);
   const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(
     null
   );
-  const [managedByEnv, setManagedByEnv] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -65,59 +67,92 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const refreshWorkspace = useCallback(async (session: AuthResponse) => {
-    setLoadingData(true);
-    try {
-      const dash = await apiGetDashboard(session.token);
-      setData(dash);
-      if (session.user.role === 'admin') {
-        const overview = await apiGetAdminOverview(session.token);
-        setAdminOverview(overview);
-      } else {
-        setAdminOverview(null);
+  const refreshWorkspace = useCallback(
+    async (user: UserAccount) => {
+      setLoadingData(true);
+      try {
+        const res = await fetchWorkspaceData(user);
+        setData(res.dashboard);
+        setAdminOverview(res.adminOverview);
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Could not load account data.'
+        );
+      } finally {
+        setLoadingData(false);
       }
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Could not load account data.'
-      );
-    } finally {
-      setLoadingData(false);
-    }
-  }, [showToast]);
-
-  useEffect(() => {
-    let active = true;
-    apiGetAdminStatus()
-      .then((res) => {
-        if (active) {
-          setManagedByEnv(res.managedByEnv);
-        }
-      })
-      .catch(() => {
-        // Ignore transient status fetch issues
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!authSession) return;
-    refreshWorkspace(authSession);
-  }, [authSession, refreshWorkspace]);
-
-  const handleAuthenticated = useCallback(
-    (auth: AuthResponse) => {
-      setAuthSession(auth);
-      setActiveSection(auth.user.role === 'admin' ? 'admin' : 'dashboard');
-      showToast('success', `Welcome, ${auth.user.fullName}.`);
     },
     [showToast]
   );
 
-  const handleSignOut = useCallback(() => {
-    setAuthSession(null);
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+      if (!firebaseUser) {
+        setCurrentUser(null);
+        setData(DEFAULT_INVEST_DATA);
+        setAdminOverview(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const refParam =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search)
+                .get('ref')
+                ?.trim()
+                .toUpperCase()
+            : undefined;
+        const account = await syncFirebaseUserAccount(firebaseUser, refParam);
+        if (!active) return;
+        setCurrentUser(account);
+        setActiveSection((prev) =>
+          account.role === 'admin' && prev === 'dashboard' ? 'admin' : prev
+        );
+        setAuthReady(true);
+      } catch (err) {
+        if (!active) return;
+        setAuthReady(true);
+        showToast(
+          'error',
+          err instanceof Error
+            ? err.message
+            : 'Could not sync your cloud account.'
+        );
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!authReady || !currentUser) return;
+    void refreshWorkspace(currentUser);
+  }, [authReady, currentUser, refreshWorkspace]);
+
+  const handleAuthenticated = useCallback(
+    (user: UserAccount) => {
+      setCurrentUser(user);
+      setActiveSection(user.role === 'admin' ? 'admin' : 'dashboard');
+      showToast('success', `Welcome, ${user.fullName}.`);
+    },
+    [showToast]
+  );
+
+  const handleSignOut = useCallback(async () => {
+    clearDriveAccessToken();
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore transient sign-out issues
+    }
+    setCurrentUser(null);
     setData(DEFAULT_INVEST_DATA);
     setAdminOverview(null);
     setActiveSection('dashboard');
@@ -142,7 +177,7 @@ export default function App() {
       accountNumber: string,
       trx: string
     ): Promise<string | null> => {
-      if (!authSession) return 'Please sign in first.';
+      if (!currentUser) return 'Please sign in first.';
       if (!Number.isFinite(amount) || amount < 100 || amount > 5000) {
         return 'Enter a deposit amount between Rs. 100 and Rs. 5,000.';
       }
@@ -159,14 +194,14 @@ export default function App() {
         return 'Enter the transaction ID or reference.';
       }
       try {
-        await apiSubmitDeposit(authSession.token, {
+        await submitDepositFirestore(currentUser, {
           amount,
           method,
           accountName: trimmedName,
           accountNumber: trimmedNumber,
           trx: trimmedTrx,
         });
-        await refreshWorkspace(authSession);
+        await refreshWorkspace(currentUser);
         showToast('success', 'Deposit request sent to admin for approval.');
         return null;
       } catch (err) {
@@ -175,7 +210,7 @@ export default function App() {
           : 'Could not submit deposit request.';
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleSubmitWithdrawal = useCallback(
@@ -186,7 +221,7 @@ export default function App() {
       accountNumber: string,
       note: string
     ): Promise<string | null> => {
-      if (!authSession) return 'Please sign in first.';
+      if (!currentUser) return 'Please sign in first.';
       if (!Number.isFinite(amount) || amount <= 0 || amount > data.balance) {
         return 'Invalid amount or insufficient available balance.';
       }
@@ -199,14 +234,14 @@ export default function App() {
         return 'Enter a valid full account or mobile number (at least 10 digits).';
       }
       try {
-        await apiSubmitWithdrawal(authSession.token, {
+        await submitWithdrawalFirestore(currentUser, {
           amount,
           method,
           accountName: trimmedName,
           accountNumber: trimmedNumber,
           note: note.trim(),
         });
-        await refreshWorkspace(authSession);
+        await refreshWorkspace(currentUser);
         showToast('success', 'Withdrawal request sent to admin for approval.');
         return null;
       } catch (err) {
@@ -215,19 +250,19 @@ export default function App() {
           : 'Could not submit withdrawal request.';
       }
     },
-    [authSession, data.balance, refreshWorkspace, showToast]
+    [currentUser, data.balance, refreshWorkspace, showToast]
   );
 
   const handleSubmitHelp = useCallback(
     async (message: string): Promise<string | null> => {
-      if (!authSession) return 'Please sign in first.';
+      if (!currentUser) return 'Please sign in first.';
       const trimmed = message.trim();
       if (!trimmed) {
         return 'Write a message before submitting.';
       }
       try {
-        await apiSubmitHelp(authSession.token, trimmed);
-        await refreshWorkspace(authSession);
+        await submitHelpFirestore(currentUser, trimmed);
+        await refreshWorkspace(currentUser);
         showToast('success', 'Help request sent to admin.');
         return null;
       } catch (err) {
@@ -236,18 +271,18 @@ export default function App() {
           : 'Could not submit help request.';
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleSaveRate = useCallback(
     async (newRate: number): Promise<string | null> => {
-      if (!authSession) return 'Authentication required.';
+      if (!currentUser) return 'Authentication required.';
       if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) {
         return 'Enter percentage from 0 to 100.';
       }
       try {
-        await apiSaveRate(authSession.token, newRate);
-        await refreshWorkspace(authSession);
+        await saveRateFirestore(newRate);
+        await refreshWorkspace(currentUser);
         showToast(
           'success',
           `Daily profit percentage updated to ${newRate}%. Automatic payouts continue at this rate.`
@@ -257,15 +292,15 @@ export default function App() {
         return err instanceof Error ? err.message : 'Could not update rate.';
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleToggleAutoProfit = useCallback(
     async (enabled: boolean) => {
-      if (!authSession) return;
+      if (!currentUser) return;
       try {
-        await apiToggleAutoProfit(authSession.token, enabled);
-        await refreshWorkspace(authSession);
+        await toggleAutoProfitFirestore(enabled);
+        await refreshWorkspace(currentUser);
         showToast(
           'success',
           enabled
@@ -281,30 +316,7 @@ export default function App() {
         );
       }
     },
-    [authSession, refreshWorkspace, showToast]
-  );
-
-  const handleChangeAdminPassword = useCallback(
-    async (
-      currentPassword: string,
-      newPassword: string
-    ): Promise<string | null> => {
-      if (!authSession) return 'Authentication required.';
-      try {
-        await apiChangeAdminPassword(
-          authSession.token,
-          currentPassword,
-          newPassword
-        );
-        showToast('success', 'Admin password updated.');
-        return null;
-      } catch (err) {
-        return err instanceof Error
-          ? err.message
-          : 'Could not update admin password.';
-      }
-    },
-    [authSession, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleAddAdminAccount = useCallback(
@@ -313,7 +325,7 @@ export default function App() {
       accountName: string,
       accountNumber: string
     ): Promise<string | null> => {
-      if (!authSession) return 'Authentication required.';
+      if (!currentUser) return 'Authentication required.';
       const trimmedName = accountName.trim();
       if (!trimmedName) {
         return 'Enter the account holder name.';
@@ -323,12 +335,12 @@ export default function App() {
         return 'Enter a valid full account or mobile number (at least 10 digits).';
       }
       try {
-        await apiAddAdminAccount(authSession.token, {
+        await addAdminAccountFirestore({
           method,
           accountName: trimmedName,
           accountNumber: trimmedNumber,
         });
-        await refreshWorkspace(authSession);
+        await refreshWorkspace(currentUser);
         showToast('success', `${method} account number added.`);
         return null;
       } catch (err) {
@@ -337,15 +349,15 @@ export default function App() {
           : 'Could not add account number.';
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleRemoveAdminAccount = useCallback(
     async (id: string) => {
-      if (!authSession) return;
+      if (!currentUser) return;
       try {
-        await apiRemoveAdminAccount(authSession.token, id);
-        await refreshWorkspace(authSession);
+        await removeAdminAccountFirestore(id);
+        await refreshWorkspace(currentUser);
         showToast('success', 'Account number removed.');
       } catch (err) {
         showToast(
@@ -354,18 +366,18 @@ export default function App() {
         );
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleApproveRequest = useCallback(
     async (id: string) => {
-      if (!authSession) return;
+      if (!currentUser) return;
       try {
-        const res = await apiApproveRequest(authSession.token, id);
-        await refreshWorkspace(authSession);
+        const type = await approveRequestFirestore(id);
+        await refreshWorkspace(currentUser);
         showToast(
           'success',
-          `${res.request.type} request approved and recorded in Transaction History.`
+          `${type} request approved and recorded in Transaction History.`
         );
       } catch (err) {
         showToast(
@@ -374,16 +386,16 @@ export default function App() {
         );
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleRejectRequest = useCallback(
     async (id: string) => {
-      if (!authSession) return;
+      if (!currentUser) return;
       try {
-        const res = await apiRejectRequest(authSession.token, id);
-        await refreshWorkspace(authSession);
-        showToast('success', `${res.request.type} request rejected.`);
+        const type = await rejectRequestFirestore(id);
+        await refreshWorkspace(currentUser);
+        showToast('success', `${type} request rejected.`);
       } catch (err) {
         showToast(
           'error',
@@ -391,14 +403,14 @@ export default function App() {
         );
       }
     },
-    [authSession, refreshWorkspace, showToast]
+    [currentUser, refreshWorkspace, showToast]
   );
 
   const handleResetAll = useCallback(async () => {
-    if (!authSession) return;
+    if (!currentUser) return;
     try {
-      await apiResetLedger(authSession.token);
-      await refreshWorkspace(authSession);
+      await resetLedgerFirestore();
+      await refreshWorkspace(currentUser);
       showToast('success', 'Ledger data reset to defaults.');
     } catch (err) {
       showToast(
@@ -406,9 +418,17 @@ export default function App() {
         err instanceof Error ? err.message : 'Could not reset ledger.'
       );
     }
-  }, [authSession, refreshWorkspace, showToast]);
+  }, [currentUser, refreshWorkspace, showToast]);
 
-  if (!authSession) {
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4 text-xs text-slate-500">
+        Connecting to Invest Pro cloud database...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
     return (
       <>
         <AuthGate onAuthenticated={handleAuthenticated} />
@@ -417,7 +437,7 @@ export default function App() {
     );
   }
 
-  const isAdmin = authSession.user.role === 'admin';
+  const isAdmin = currentUser.role === 'admin';
   const effectiveSection: NavSection =
     !isAdmin && activeSection === 'admin' ? 'dashboard' : activeSection;
 
@@ -429,8 +449,8 @@ export default function App() {
         pendingCount={pendingRequests.length}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
-        currentUser={authSession.user}
-        onSignOut={handleSignOut}
+        currentUser={currentUser}
+        onSignOut={() => void handleSignOut()}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -448,7 +468,7 @@ export default function App() {
 
           {loadingData && data.requests.length === 0 && (
             <div className="mb-6 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
-              Loading account workspace...
+              Loading cloud account workspace...
             </div>
           )}
 
@@ -481,18 +501,30 @@ export default function App() {
 
           {effectiveSection === 'share' && (
             <ShareView
-              fullName={authSession.user.fullName}
-              inviteCode={authSession.user.inviteCode ?? ''}
+              fullName={currentUser.fullName}
+              inviteCode={currentUser.inviteCode ?? ''}
               inviteSummary={data.inviteSummary}
+              onNotify={showToast}
+            />
+          )}
+
+          {effectiveSection === 'drive' && (
+            <GoogleDriveView
+              accountName={currentUser.fullName}
+              accountContact={
+                currentUser.email ?? currentUser.phone ?? ''
+              }
+              isAdmin={isAdmin}
+              dashboardData={data}
+              adminOverview={adminOverview}
               onNotify={showToast}
             />
           )}
 
           {effectiveSection === 'chat' && (
             <SupportChatView
-              token={authSession.token}
+              currentUser={currentUser}
               isAdmin={isAdmin}
-              currentUserId={authSession.user.id}
               onNotify={showToast}
             />
           )}
@@ -507,8 +539,7 @@ export default function App() {
 
           {effectiveSection === 'admin' && isAdmin && (
             <AdminView
-              adminEmail={authSession.user.email ?? ''}
-              managedByEnv={managedByEnv}
+              adminEmail={currentUser.email ?? ''}
               usersCount={adminOverview?.usersCount ?? 0}
               rate={adminOverview?.rate ?? data.rate}
               autoProfitEnabled={
@@ -529,7 +560,6 @@ export default function App() {
               profits={adminOverview?.profits ?? data.profits}
               onSaveRate={handleSaveRate}
               onToggleAutoProfit={handleToggleAutoProfit}
-              onChangeAdminPassword={handleChangeAdminPassword}
               onAddAdminAccount={handleAddAdminAccount}
               onRemoveAdminAccount={handleRemoveAdminAccount}
               onApproveRequest={handleApproveRequest}

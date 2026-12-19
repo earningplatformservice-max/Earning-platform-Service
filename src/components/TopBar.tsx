@@ -15,6 +15,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   transfers: 'Deposit & Withdraw',
   calculator: 'Daily Percentage Calculator',
   share: 'Share & Invite',
+  drive: 'Google Drive',
   chat: 'Admin Chat',
   help: 'Help Center',
   admin: 'Super Admin',

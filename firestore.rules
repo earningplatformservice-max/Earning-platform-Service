@@ -1,0 +1,426 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Hardened Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCodeStr(code) {
+      return code is string && code.size() >= 4 && code.size() <= 24 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'h82001999@gmail.com' ||
+        request.auth.token.email == 'earningplatformservice@gmail.com'
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['rate', 'autoProfitEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['rate', 'autoProfitEnabled', 'updatedAt']) &&
+        data.rate is number && data.rate >= 0 && data.rate <= 100 &&
+        data.autoProfitEnabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAccount(data, accountId) {
+      return data.keys().hasAll(['id', 'method', 'accountName', 'accountNumber', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'method', 'accountName', 'accountNumber', 'createdAt']) &&
+        data.id == accountId &&
+        isValidId(data.id) &&
+        data.method in ['JazzCash', 'Easypaisa'] &&
+        data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 120 &&
+        data.accountNumber is string && data.accountNumber.size() >= 10 && data.accountNumber.size() <= 30 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'provider', 'email', 'inviteCode',
+          'balance', 'investedPrincipal', 'totalProfitEarned',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'fullName', 'provider', 'email', 'inviteCode', 'invitedBy',
+          'balance', 'investedPrincipal', 'totalProfitEarned', 'lastProfitAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.provider == 'google' &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isValidInviteCodeStr(data.inviteCode) &&
+        (!('invitedBy' in data) || isValidInviteCodeStr(data.invitedBy)) &&
+        data.balance is number && data.balance >= 0 &&
+        data.investedPrincipal is number && data.investedPrincipal >= 0 &&
+        data.totalProfitEarned is number && data.totalProfitEarned >= 0 &&
+        (!('lastProfitAt' in data) || data.lastProfitAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInviteCodeEntry(data, code) {
+      return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'createdAt']) &&
+        data.code == code &&
+        isValidInviteCodeStr(data.code) &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReferral(data, userId) {
+      return data.keys().hasAll(['userId', 'fullName', 'invitedByCode', 'inviterUid', 'joinedAt']) &&
+        data.keys().hasOnly(['userId', 'fullName', 'invitedByCode', 'inviterUid', 'joinedAt']) &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        isValidInviteCodeStr(data.invitedByCode) &&
+        isValidId(data.inviterUid) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userContact', 'type', 'amount',
+          'method', 'accountName', 'accountNumber', 'info', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userContact', 'type', 'amount',
+          'method', 'accountName', 'accountNumber', 'info', 'status',
+          'createdAt', 'updatedAt', 'processedAt'
+        ]) &&
+        data.id == requestId &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.userContact is string && data.userContact.size() <= 160 &&
+        data.type in ['Deposit', 'Withdrawal'] &&
+        data.amount is number && data.amount > 0 &&
+        data.method in ['JazzCash', 'Easypaisa'] &&
+        data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 120 &&
+        data.accountNumber is string && data.accountNumber.size() >= 10 && data.accountNumber.size() <= 30 &&
+        data.info is string && data.info.size() <= 200 &&
+        data.status in ['Pending', 'Approved', 'Rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('processedAt' in data) || data.processedAt is timestamp);
+    }
+
+    function isValidProfitRecord(data, profitId) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'principal', 'rate', 'amount', 'creditedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'principal', 'rate', 'amount', 'creditedAt']) &&
+        data.id == profitId &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.principal is number && data.principal > 0 &&
+        data.rate is number && data.rate >= 0 && data.rate <= 100 &&
+        data.amount is number && data.amount > 0 &&
+        data.creditedAt is timestamp;
+    }
+
+    function isValidHelpMessage(data, helpId) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'userContact', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'userContact', 'message', 'createdAt']) &&
+        data.id == helpId &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.userContact is string && data.userContact.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatThread(data, threadUserId) {
+      return data.keys().hasAll(['userId', 'userName', 'userContact', 'lastMessage', 'lastAt', 'messageCount', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'userContact', 'lastMessage', 'lastAt', 'messageCount', 'updatedAt']) &&
+        data.userId == threadUserId &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.userContact is string && data.userContact.size() <= 160 &&
+        data.lastMessage is string && data.lastMessage.size() <= 1000 &&
+        data.lastAt is timestamp &&
+        data.messageCount is number && data.messageCount >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, messageId, threadUserId) {
+      return data.keys().hasAll(['id', 'userId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+        data.id == messageId &&
+        isValidId(data.id) &&
+        data.userId == threadUserId &&
+        isValidId(data.senderUid) &&
+        data.senderRole in ['admin', 'user'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid == adminId &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Connectivity test doc (single empty path only, never leaks data)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // Platform settings (/settings/platform)
+    match /settings/{settingId} {
+      allow get: if isVerifiedUser() && settingId == 'platform';
+      allow list: if false;
+      allow create: if isAdmin() && settingId == 'platform' && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && settingId == 'platform' && isValidPlatformSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['rate', 'autoProfitEnabled', 'updatedAt']) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Admin receiving payment accounts (/adminAccounts/{accountId})
+    match /adminAccounts/{accountId} {
+      allow get: if isVerifiedUser() && isValidId(accountId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin() && isValidId(accountId) && isValidAdminAccount(incoming(), accountId) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(accountId) && isValidAdminAccount(incoming(), accountId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['method', 'accountName', 'accountNumber']) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(accountId);
+    }
+
+    // Public invite code lookup (no PII, get only by exact code)
+    match /inviteCodes/{code} {
+      allow get: if isValidInviteCodeStr(code);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidInviteCodeStr(code) &&
+        isValidInviteCodeEntry(incoming(), code) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidInviteCodeStr(code) && isValidInviteCodeEntry(incoming(), code) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['ownerName']) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidInviteCodeStr(code);
+    }
+
+    // Referrals (PII-free membership links)
+    match /referrals/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || (isVerifiedUser() && existing().inviterUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.inviterUid == request.auth.uid);
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidReferral(incoming(), userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().joinedAt == request.time &&
+        exists(/databases/$(database)/documents/inviteCodes/$(incoming().invitedByCode));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // User profiles and financial ledger (strictly PII-isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUser(incoming(), userId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().balance == 0 &&
+        incoming().investedPrincipal == 0 &&
+        incoming().totalProfitEarned == 0 &&
+        !('lastProfitAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('invitedBy' in incoming()) || exists(/databases/$(database)/documents/inviteCodes/$(incoming().invitedBy)));
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidUser(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().provider == existing().provider &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin updates balances, principal, profit timestamps (approve deposit/withdraw, profit payout, reset)
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'investedPrincipal', 'totalProfitEarned', 'lastProfitAt', 'updatedAt'])) ||
+          // Tier 2a: User updates display name only
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])) ||
+          // Tier 2b: User claims overdue 24h auto-profit bounded strictly by platform settings and server clock
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalProfitEarned', 'lastProfitAt', 'updatedAt']) &&
+            existing().investedPrincipal > 0 &&
+            ('lastProfitAt' in existing()) &&
+            existing().lastProfitAt is timestamp &&
+            request.time >= existing().lastProfitAt + duration.value(24, 'h') &&
+            incoming().lastProfitAt == request.time &&
+            incoming().investedPrincipal == existing().investedPrincipal &&
+            get(/databases/$(database)/documents/settings/platform).data.autoProfitEnabled == true &&
+            get(/databases/$(database)/documents/settings/platform).data.rate > 0 &&
+            incoming().balance > existing().balance &&
+            incoming().balance <= existing().balance + (
+              ((existing().investedPrincipal <= existing().balance ? existing().investedPrincipal : existing().balance) *
+                get(/databases/$(database)/documents/settings/platform).data.rate) / 100.0
+            ) * (
+              ((request.time.toMillis() - existing().lastProfitAt.toMillis()) / 86400000) > 365
+                ? 365
+                : ((request.time.toMillis() - existing().lastProfitAt.toMillis()) / 86400000)
+            ) + 0.05 &&
+            math.abs((incoming().totalProfitEarned - existing().totalProfitEarned) - (incoming().balance - existing().balance)) < 0.05)
+        );
+      allow delete: if false;
+    }
+
+    // Deposit and withdrawal requests
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidRequest(incoming(), requestId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        !('processedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+          (incoming().type == 'Deposit' && incoming().amount >= 100 && incoming().amount <= 5000) ||
+          (incoming().type == 'Withdrawal' && incoming().amount > 0 &&
+            incoming().amount <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance)
+        );
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        isValidRequest(incoming(), requestId) &&
+        existing().status == 'Pending' &&
+        incoming().status in ['Approved', 'Rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'processedAt', 'updatedAt']) &&
+        incoming().userId == existing().userId &&
+        incoming().type == existing().type &&
+        incoming().amount == existing().amount &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().processedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // Daily profit credit ledger
+    match /profits/{profitId} {
+      allow get: if isValidId(profitId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(profitId) &&
+        isValidProfitRecord(incoming(), profitId) &&
+        incoming().creditedAt == request.time && (
+          isAdmin() ||
+          (incoming().userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastProfitAt == request.time)
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(profitId);
+    }
+
+    // Help Center requests
+    match /helpMessages/{helpId} {
+      allow get: if isValidId(helpId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(helpId) &&
+        isValidHelpMessage(incoming(), helpId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(helpId);
+    }
+
+    // Support Chat Threads & Messages subcollection (Master Gate)
+    match /chatThreads/{threadUserId} {
+      allow get: if isValidId(threadUserId) && (isOwner(threadUserId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(threadUserId) &&
+        (isOwner(threadUserId) || isAdmin()) &&
+        isValidChatThread(incoming(), threadUserId) &&
+        incoming().lastAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(threadUserId));
+      allow update: if isValidId(threadUserId) &&
+        (isOwner(threadUserId) || isAdmin()) &&
+        isValidChatThread(incoming(), threadUserId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'userContact', 'lastMessage', 'lastAt', 'messageCount', 'updatedAt']) &&
+        incoming().userId == existing().userId &&
+        incoming().lastAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(threadUserId);
+
+      match /messages/{messageId} {
+        allow get: if isValidId(threadUserId) && isValidId(messageId) &&
+          (isOwner(threadUserId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/chatThreads/$(threadUserId));
+        allow list: if isValidId(threadUserId) &&
+          (isOwner(threadUserId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/chatThreads/$(threadUserId));
+        allow create: if isValidId(threadUserId) && isValidId(messageId) &&
+          isValidChatMessage(incoming(), messageId, threadUserId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/chatThreads/$(threadUserId)) && (
+            (isOwner(threadUserId) && incoming().senderRole == 'user') ||
+            (isAdmin() && incoming().senderRole == 'admin')
+          );
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(threadUserId) && isValidId(messageId);
+      }
+    }
+
+    // Explicit Admins collection
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email']) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+  }
+}

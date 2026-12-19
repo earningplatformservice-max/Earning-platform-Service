@@ -1,6 +1,7 @@
 import {
   ArrowLeftRight,
   Calculator,
+  HardDrive,
   HelpCircle,
   LayoutDashboard,
   LogOut,
@@ -32,6 +33,7 @@ const USER_NAV_ITEMS: Array<{
   { id: 'transfers', label: 'Deposit & Withdraw', icon: ArrowLeftRight },
   { id: 'calculator', label: 'Rate Calculator', icon: Calculator },
   { id: 'share', label: 'Share & Invite', icon: Share2 },
+  { id: 'drive', label: 'Google Drive', icon: HardDrive },
   { id: 'help', label: 'Help Center', icon: HelpCircle },
 ];
 

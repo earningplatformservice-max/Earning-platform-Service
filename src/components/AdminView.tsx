@@ -2,11 +2,9 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  Eye,
-  EyeOff,
-  KeyRound,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -23,7 +21,6 @@ import {
 
 interface AdminViewProps {
   adminEmail: string;
-  managedByEnv: boolean;
   usersCount: number;
   rate: number;
   autoProfitEnabled: boolean;
@@ -36,10 +33,6 @@ interface AdminViewProps {
   profits: ProfitRecord[];
   onSaveRate: (newRate: number) => Promise<string | null>;
   onToggleAutoProfit: (enabled: boolean) => Promise<void>;
-  onChangeAdminPassword: (
-    currentPassword: string,
-    newPassword: string
-  ) => Promise<string | null>;
   onAddAdminAccount: (
     method: PaymentMethod,
     accountName: string,
@@ -55,7 +48,6 @@ type AdminFilter = 'Pending' | 'all' | 'Approved' | 'Rejected';
 
 export function AdminView({
   adminEmail,
-  managedByEnv,
   usersCount,
   rate,
   autoProfitEnabled,
@@ -68,7 +60,6 @@ export function AdminView({
   profits,
   onSaveRate,
   onToggleAutoProfit,
-  onChangeAdminPassword,
   onAddAdminAccount,
   onRemoveAdminAccount,
   onApproveRequest,
@@ -78,13 +69,6 @@ export function AdminView({
   const [rateInput, setRateInput] = useState(String(rate));
   const [rateError, setRateError] = useState<string | null>(null);
   const [rateBusy, setRateBusy] = useState(false);
-
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [passwordBusy, setPasswordBusy] = useState(false);
 
   const [newAccMethod, setNewAccMethod] = useState<PaymentMethod>('JazzCash');
   const [newAccName, setNewAccName] = useState('');
@@ -142,33 +126,6 @@ export function AdminView({
     setAccountError(null);
     setNewAccName('');
     setNewAccNumber('');
-  };
-
-  const handlePasswordSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!currentPassword) {
-      setPasswordError('Enter your current admin password.');
-      return;
-    }
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      setPasswordError('New password must be between 6 and 128 characters.');
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setPasswordError('New passwords do not match.');
-      return;
-    }
-    setPasswordBusy(true);
-    const err = await onChangeAdminPassword(currentPassword, newPassword);
-    setPasswordBusy(false);
-    if (err) {
-      setPasswordError(err);
-      return;
-    }
-    setPasswordError(null);
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmNewPassword('');
   };
 
   const renderStatus = (status: RequestStatus) => {
@@ -331,130 +288,24 @@ export function AdminView({
         </form>
       </section>
 
-      {/* Change Admin Password */}
+      {/* Cloud Database & Admin Security Status */}
       <section
-        aria-label="Admin Password"
-        className="rounded-xl border border-slate-200 bg-white"
+        aria-label="Cloud Database & Admin Security"
+        className="rounded-xl border border-slate-200 bg-white px-6 py-5"
       >
-        <div className="flex flex-col gap-2 border-b border-slate-200 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="flex items-center gap-2 font-display text-base font-semibold text-slate-900">
-              <KeyRound className="h-4 w-4 text-slate-600" />
-              Admin Password
+              <ShieldCheck className="h-4 w-4 text-[#087C52]" />
+              Cloud Database & Admin Security
             </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              {managedByEnv
-                ? 'Controlled by the ADMIN_PASSWORD secret in AI Studio Settings → Secrets.'
-                : 'Update the password for your Super Admin account.'}
+            <p className="mt-1 text-xs leading-relaxed text-slate-500">
+              All user accounts, balances, deposit approvals, profits, and chat
+              histories are permanently stored in Cloud Firestore and secured by
+              verified Google Admin authentication (<span className="font-mono text-slate-700">{adminEmail}</span>).
             </p>
           </div>
-
-          {!managedByEnv && (
-            <button
-              type="button"
-              onClick={() => setShowPasswords((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 sm:self-auto"
-            >
-              {showPasswords ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" />
-                  Hide passwords
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5" />
-                  Show passwords
-                </>
-              )}
-            </button>
-          )}
         </div>
-
-        {managedByEnv ? (
-          <div className="px-6 py-5 text-xs leading-relaxed text-slate-600">
-            Your Admin password is set through the <span className="font-mono font-medium text-slate-800">ADMIN_PASSWORD</span> secret in AI Studio <strong className="font-medium text-slate-800">Settings → Secrets</strong>. Update that secret to change your password, or remove it from Secrets if you want to manage the password directly here.
-          </div>
-        ) : (
-          <form onSubmit={handlePasswordSubmit} className="px-6 py-5">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-end">
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="admin-current-password"
-                  className="block text-xs font-medium text-slate-700"
-                >
-                  Current Password
-                </label>
-                <input
-                  id="admin-current-password"
-                  type={showPasswords ? 'text' : 'password'}
-                  value={currentPassword}
-                  onChange={(e) => {
-                    setCurrentPassword(e.target.value);
-                    if (passwordError) setPasswordError(null);
-                  }}
-                  placeholder="Current password"
-                  className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#126BBA] focus:outline-none focus:ring-2 focus:ring-sky-700/20"
-                />
-              </div>
-
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="admin-new-password"
-                  className="block text-xs font-medium text-slate-700"
-                >
-                  New Password
-                </label>
-                <input
-                  id="admin-new-password"
-                  type={showPasswords ? 'text' : 'password'}
-                  value={newPassword}
-                  onChange={(e) => {
-                    setNewPassword(e.target.value);
-                    if (passwordError) setPasswordError(null);
-                  }}
-                  placeholder="Minimum 6 characters"
-                  className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#126BBA] focus:outline-none focus:ring-2 focus:ring-sky-700/20"
-                />
-              </div>
-
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="admin-confirm-password"
-                  className="block text-xs font-medium text-slate-700"
-                >
-                  Confirm New Password
-                </label>
-                <input
-                  id="admin-confirm-password"
-                  type={showPasswords ? 'text' : 'password'}
-                  value={confirmNewPassword}
-                  onChange={(e) => {
-                    setConfirmNewPassword(e.target.value);
-                    if (passwordError) setPasswordError(null);
-                  }}
-                  placeholder="Re-enter new password"
-                  className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#126BBA] focus:outline-none focus:ring-2 focus:ring-sky-700/20"
-                />
-              </div>
-
-              <div className="md:col-span-3">
-                <button
-                  type="submit"
-                  disabled={passwordBusy}
-                  className="inline-flex w-full items-center justify-center rounded-lg bg-[#0F294A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#183C6B] disabled:opacity-60 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap"
-                >
-                  {passwordBusy ? 'Updating...' : 'Update Password'}
-                </button>
-              </div>
-            </div>
-
-            {passwordError && (
-              <p role="alert" className="mt-3 text-xs font-medium text-[#DC2626]">
-                {passwordError}
-              </p>
-            )}
-          </form>
-        )}
       </section>
 
       {/* Add & Manage Own Receiving Account Numbers */}

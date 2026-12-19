@@ -1,17 +1,20 @@
-import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Search, Send } from 'lucide-react';
 import {
-  apiGetChatMessages,
-  apiSendChatMessage,
+  sendChatMessageFirestore,
+  subscribeAdminChatThreadsFirestore,
+  subscribeChatMessagesFirestore,
+} from '../lib/firestoreService';
+import { UserAccount } from '../types/auth';
+import {
   ChatMessage,
   ChatThreadSummary,
   formatTimestamp,
 } from '../types/investPro';
 
 interface SupportChatViewProps {
-  token: string;
+  currentUser: UserAccount;
   isAdmin: boolean;
-  currentUserId: string;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -21,26 +24,9 @@ const QUICK_TOPICS = [
   'I have a question about my account.',
 ];
 
-function mergeMessages(
-  existing: ChatMessage[],
-  incoming: ChatMessage[]
-): ChatMessage[] {
-  const map = new Map<string, ChatMessage>();
-  for (const item of existing) {
-    map.set(item.id, item);
-  }
-  for (const item of incoming) {
-    map.set(item.id, item);
-  }
-  return Array.from(map.values()).sort((a, b) =>
-    a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0
-  );
-}
-
 export function SupportChatView({
-  token,
+  currentUser,
   isAdmin,
-  currentUserId,
   onNotify,
 }: SupportChatViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -52,13 +38,13 @@ export function SupportChatView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const wsRef = useRef<WebSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  const applyServerSnapshot = useCallback(
-    (nextMessages: ChatMessage[], nextThreads: ChatThreadSummary[]) => {
-      setMessages((prev) => mergeMessages(prev, nextMessages));
-      if (isAdmin) {
+  useEffect(() => {
+    if (!isAdmin) return;
+    setLoading(true);
+    const unsub = subscribeAdminChatThreadsFirestore(
+      (nextThreads) => {
         setThreads(nextThreads);
         setSelectedUserId((current) => {
           if (current && nextThreads.some((t) => t.userId === current)) {
@@ -67,130 +53,38 @@ export function SupportChatView({
           const withChat = nextThreads.find((t) => t.messageCount > 0);
           return withChat?.userId ?? nextThreads[0]?.userId ?? '';
         });
+        setLoading(false);
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
       }
-    },
-    [isAdmin]
-  );
+    );
+    return unsub;
+  }, [isAdmin]);
 
-  // Initial sync via HTTP + real-time WebSocket subscription with auto-reconnect
+  const activeThreadId = isAdmin ? selectedUserId : currentUser.id;
+
   useEffect(() => {
-    let active = true;
-    let reconnectTimer: number | null = null;
-    let attempt = 0;
-
+    if (!activeThreadId) {
+      setMessages([]);
+      if (!isAdmin) setLoading(false);
+      return;
+    }
     setLoading(true);
-    apiGetChatMessages(token)
-      .then((res) => {
-        if (!active) return;
-        applyServerSnapshot(res.messages, res.threads);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(
-          err instanceof Error ? err.message : 'Could not load chat history.'
-        );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    const connectWs = () => {
-      if (!active || typeof window === 'undefined') return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        attempt = 0;
-        ws.send(JSON.stringify({ type: 'auth', token }));
-      };
-
-      ws.onmessage = (event) => {
-        if (!active) return;
-        let payload: {
-          type?: string;
-          messages?: ChatMessage[];
-          threads?: ChatThreadSummary[];
-          message?: ChatMessage;
-          error?: string;
-        };
-        try {
-          payload = JSON.parse(String(event.data));
-        } catch {
-          return;
-        }
-
-        if (payload.type === 'chat:init') {
-          applyServerSnapshot(payload.messages ?? [], payload.threads ?? []);
-          return;
-        }
-
-        if (payload.type === 'chat:message' && payload.message) {
-          const incoming = payload.message;
-          setMessages((prev) => mergeMessages(prev, [incoming]));
-          if (isAdmin) {
-            setThreads((prev) => {
-              const existing = prev.find((t) => t.userId === incoming.userId);
-              const updated: ChatThreadSummary = existing
-                ? {
-                    ...existing,
-                    lastMessage: incoming.text,
-                    lastAt: incoming.createdAt,
-                    messageCount: existing.messageCount + 1,
-                  }
-                : {
-                    userId: incoming.userId,
-                    userName: incoming.userName,
-                    userContact: incoming.userContact,
-                    provider: '',
-                    lastMessage: incoming.text,
-                    lastAt: incoming.createdAt,
-                    messageCount: 1,
-                  };
-              const others = prev.filter((t) => t.userId !== incoming.userId);
-              return [updated, ...others];
-            });
-            setSelectedUserId((current) => current || incoming.userId);
-          }
-          return;
-        }
-
-        if (payload.type === 'chat:error' && payload.error) {
-          setError(payload.error);
-        }
-      };
-
-      ws.onclose = () => {
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
-        if (!active) return;
-        const delay = Math.min(8000, 1000 * Math.pow(2, attempt));
-        attempt += 1;
-        reconnectTimer = window.setTimeout(connectWs, delay);
-      };
-    };
-
-    connectWs();
-
-    return () => {
-      active = false;
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
+    const unsub = subscribeChatMessagesFirestore(
+      activeThreadId,
+      (nextMessages) => {
+        setMessages(nextMessages);
+        setLoading(false);
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
       }
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
-    };
-  }, [token, isAdmin, applyServerSnapshot]);
-
-  const activeThreadId = isAdmin ? selectedUserId : currentUserId;
-
-  const visibleMessages = useMemo(
-    () => messages.filter((m) => m.userId === activeThreadId),
-    [messages, activeThreadId]
-  );
+    );
+    return unsub;
+  }, [activeThreadId, isAdmin]);
 
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
@@ -210,7 +104,7 @@ export function SupportChatView({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [visibleMessages.length, activeThreadId]);
+  }, [messages.length, activeThreadId]);
 
   const sendText = async (rawText: string) => {
     const trimmed = rawText.trim();
@@ -218,7 +112,7 @@ export function SupportChatView({
       setError('Write a message before sending.');
       return;
     }
-    if (isAdmin && !selectedUserId) {
+    if (isAdmin && !selectedThread) {
       setError('Select a user first to send a reply.');
       return;
     }
@@ -226,12 +120,17 @@ export function SupportChatView({
     setError(null);
     setSending(true);
     try {
-      const res = await apiSendChatMessage(
-        token,
+      await sendChatMessageFirestore(
+        currentUser,
         trimmed,
-        isAdmin ? selectedUserId : undefined
+        isAdmin && selectedThread
+          ? {
+              userId: selectedThread.userId,
+              userName: selectedThread.userName,
+              userContact: selectedThread.userContact,
+            }
+          : undefined
       );
-      setMessages((prev) => mergeMessages(prev, [res.message]));
       setDraft('');
     } catch (err) {
       const msg =
@@ -258,7 +157,7 @@ export function SupportChatView({
   };
 
   const renderMessageList = () => {
-    if (loading && visibleMessages.length === 0) {
+    if (loading && messages.length === 0) {
       return (
         <div className="flex flex-1 items-center justify-center py-12 text-xs text-slate-500">
           Loading conversation...
@@ -281,7 +180,7 @@ export function SupportChatView({
       );
     }
 
-    if (visibleMessages.length === 0) {
+    if (messages.length === 0) {
       return (
         <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
           <MessageSquare className="h-7 w-7 text-slate-300" />
@@ -315,7 +214,7 @@ export function SupportChatView({
 
     return (
       <div className="flex-1 space-y-3 overflow-y-auto px-5 py-5">
-        {visibleMessages.map((msg) => {
+        {messages.map((msg) => {
           const isMine = isAdmin
             ? msg.senderRole === 'admin'
             : msg.senderRole === 'user';
