@@ -1,9 +1,10 @@
-export type AuthProviderType = 'google' | 'email' | 'phone';
+export type AuthProviderType = 'google' | 'email' | 'phone' | 'facebook';
 export type UserRole = 'admin' | 'user';
 
 export interface UserAccount {
   id: string;
   fullName: string;
+  avatarId?: string;
   provider: AuthProviderType;
   email?: string;
   phone?: string;

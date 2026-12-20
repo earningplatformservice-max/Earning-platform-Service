@@ -1,18 +1,23 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
-  Calculator,
   HardDrive,
   HelpCircle,
+  Layers,
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  MoreVertical,
   Share2,
   ShieldCheck,
+  User,
+  Wallet,
   X,
 } from 'lucide-react';
 import { UserAccount } from '../types/auth';
 import { NavSection } from '../types/investPro';
 import { PWAInstallButton } from './PWAInstallButton';
+import { UserAvatar } from './UserAvatar';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -29,9 +34,11 @@ const USER_NAV_ITEMS: Array<{
   label: string;
   icon: typeof LayoutDashboard;
 }> = [
+  { id: 'plans', label: 'Investment Plans', icon: Layers },
+  { id: 'wallet', label: 'Wallet', icon: Wallet },
+  { id: 'profile', label: 'Profile', icon: User },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'transfers', label: 'Deposit & Withdraw', icon: ArrowLeftRight },
-  { id: 'calculator', label: 'Rate Calculator', icon: Calculator },
   { id: 'share', label: 'Share & Invite', icon: Share2 },
   { id: 'drive', label: 'Google Drive', icon: HardDrive },
   { id: 'help', label: 'Help Center', icon: HelpCircle },
@@ -46,6 +53,8 @@ export function Sidebar({
   currentUser,
   onSignOut,
 }: SidebarProps) {
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const isAdmin = currentUser.role === 'admin';
 
   const navItems = isAdmin
@@ -55,7 +64,31 @@ export function Sidebar({
       ]
     : USER_NAV_ITEMS;
 
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
+
   const handleNav = (section: NavSection) => {
+    setProfileMenuOpen(false);
     onSelectSection(section);
     onCloseMobile();
   };
@@ -73,18 +106,24 @@ export function Sidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-white/10 bg-gradient-to-b from-[#091C36] via-[#0F294A] to-[#0B3540] text-slate-100 transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         aria-label="Primary Navigation"
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-6">
+        <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
           <button
             type="button"
             onClick={() => handleNav('dashboard')}
-            className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700"
+            className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-lg"
           >
-            <span className="font-display text-lg font-bold tracking-tight text-[#0F294A] whitespace-nowrap">
+            <span
+              aria-hidden="true"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#126BBA] to-[#087C52] text-sm font-bold text-white shadow-sm"
+            >
+              IP
+            </span>
+            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
               Invest Pro
             </span>
           </button>
@@ -92,7 +131,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 lg:hidden"
+            className="rounded-md p-2 text-slate-300 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 lg:hidden"
             aria-label="Close navigation menu"
           >
             <X className="h-5 w-5" />
@@ -108,16 +147,16 @@ export function Sidebar({
                 key={item.id}
                 type="button"
                 onClick={() => handleNav(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap ${
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap ${
                   active
-                    ? 'bg-[#0F294A] text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-[#126BBA] to-[#0E8377] text-white shadow-sm'
+                    : 'text-slate-200/85 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-3 min-w-0">
                   <Icon
                     className={`h-4 w-4 shrink-0 ${
-                      active ? 'text-sky-200' : 'text-slate-400'
+                      active ? 'text-white' : 'text-sky-200/70'
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
@@ -126,7 +165,7 @@ export function Sidebar({
                 {item.id === 'admin' && pendingCount > 0 && (
                   <span
                     className={`font-mono text-xs tabular-nums ${
-                      active ? 'text-sky-200' : 'text-amber-700'
+                      active ? 'text-white' : 'text-amber-300'
                     }`}
                   >
                     {pendingCount}
@@ -137,43 +176,86 @@ export function Sidebar({
           })}
         </nav>
 
-        <div className="border-t border-slate-200 px-4 py-4">
-          <button
-            type="button"
-            onClick={() => handleNav('chat')}
-            className={`mb-3 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap ${
-              activeSection === 'chat'
-                ? 'bg-[#0F294A] text-white'
-                : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <MessageSquare
-              className={`h-3.5 w-3.5 shrink-0 ${
-                activeSection === 'chat' ? 'text-sky-200' : 'text-[#126BBA]'
-              }`}
-            />
-            <span>Admin Chat</span>
-          </button>
+        <div
+          ref={menuContainerRef}
+          className="relative border-t border-white/10 bg-black/15 px-3.5 py-3.5"
+        >
+          {profileMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Account options"
+              className="absolute bottom-full left-3 right-3 z-50 mb-2 space-y-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleNav('chat')}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 ${
+                  activeSection === 'chat'
+                    ? 'bg-sky-50 text-[#126BBA]'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <MessageSquare
+                  className={`h-4 w-4 shrink-0 ${
+                    activeSection === 'chat' ? 'text-[#126BBA]' : 'text-[#087C52]'
+                  }`}
+                />
+                <span>Admin Chat</span>
+              </button>
 
-          <div className="px-2">
-            <p className="truncate text-xs font-semibold text-slate-900">
-              {currentUser.fullName}
-              {isAdmin ? ' · Admin' : ''}
-            </p>
-            <p className="mt-0.5 truncate font-mono text-xs text-slate-500">
-              {accountSubtitle}
-            </p>
-          </div>
-          <div className="mt-3 flex items-center gap-2">
+              <PWAInstallButton variant="menu" label="Install App" />
+
+              <div className="my-1 border-t border-slate-100" role="separator" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  onSignOut();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#DC2626] hover:bg-red-50 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <UserAvatar
+                avatarId={currentUser.avatarId}
+                fullName={currentUser.fullName}
+                className="h-9 w-9 rounded-lg"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-white">
+                  {currentUser.fullName}
+                  {isAdmin ? ' · Admin' : ''}
+                </p>
+                <p className="mt-0.5 truncate font-mono text-[11px] text-sky-100/70">
+                  {accountSubtitle}
+                </p>
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={onSignOut}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap"
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              aria-label="Open profile menu"
+              title="More options"
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                profileMenuOpen
+                  ? 'bg-white/20 text-white'
+                  : 'text-sky-100/80 hover:bg-white/10 hover:text-white'
+              }`}
             >
-              <LogOut className="h-3.5 w-3.5 shrink-0" />
-              Sign Out
+              <MoreVertical className="h-4 w-4" />
             </button>
-            <PWAInstallButton variant="compact" label="App" />
           </div>
         </div>
       </aside>

@@ -18,18 +18,21 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { UserAccount } from '../types/auth';
+import { AuthProviderType, UserAccount } from '../types/auth';
 import {
   AdminAccount,
   AdminOverviewData,
   ChatMessage,
   ChatThreadSummary,
   HelpMessage,
+  INVESTMENT_PLANS,
   InvestProData,
   InvestRequest,
   InvitedMember,
   PaymentMethod,
+  PLAN_DURATION_DAYS,
   ProfitRecord,
+  PurchasedPlan,
 } from '../types/investPro';
 import {
   db,
@@ -44,8 +47,10 @@ const ADMIN_INVITE_CODE = 'INVESTPRO';
 interface FirestoreUserDoc {
   uid: string;
   fullName: string;
-  provider: 'google';
-  email: string;
+  avatarId?: string;
+  provider: AuthProviderType;
+  email?: string;
+  phone?: string;
   inviteCode: string;
   invitedBy?: string;
   balance: number;
@@ -98,11 +103,22 @@ export function makeDocId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
+const pendingUserSyncs = new Map<string, Promise<UserAccount>>();
+let pendingInviteCodeInput: string | undefined;
+
+export function setPendingInviteCode(raw?: string): void {
+  const cleaned = sanitizeInviteCode(raw);
+  pendingInviteCodeInput = cleaned.length >= 4 ? cleaned : undefined;
+}
+
 function generateInviteCode(uid: string): string {
   const cleanUid = uid.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   const suffix = cleanUid.slice(-4).padStart(4, 'X');
-  const rand = Math.random().toString(36).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4).padEnd(4, '7');
-  return `INV${suffix}${rand}`.slice(0, 12);
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6)
+      : Math.random().toString(36).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6).padEnd(6, '7');
+  return `INV${suffix}${rand}`.slice(0, 14);
 }
 
 function sanitizeInviteCode(raw?: string): string {
@@ -110,24 +126,39 @@ function sanitizeInviteCode(raw?: string): string {
   return raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 24);
 }
 
-function getEffectivePrincipal(user: FirestoreUserDoc): number {
-  const stored = Number.isFinite(user.investedPrincipal)
-    ? user.investedPrincipal
-    : 0;
-  const bal = Number.isFinite(user.balance) ? user.balance : 0;
-  return Math.max(0, Math.min(stored, bal));
+function getNextPlanPayoutIso(plan: PurchasedPlan): string | null {
+  if (plan.status !== 'Active' || plan.daysCredited >= plan.durationDays) {
+    return null;
+  }
+  const lastMs = toMillis(plan.lastProfitAt);
+  if (lastMs <= 0) return null;
+  return new Date(lastMs + PROFIT_INTERVAL_MS).toISOString();
 }
 
-export async function checkIsAdminUser(firebaseUser: User): Promise<boolean> {
-  if (isBootstrappedAdminEmail(firebaseUser.email)) {
-    return true;
+export function detectAuthProvider(firebaseUser: User): AuthProviderType {
+  const providerIds = (firebaseUser.providerData || []).map((p) => p.providerId);
+  if (providerIds.includes('google.com')) return 'google';
+  if (providerIds.includes('facebook.com')) return 'facebook';
+  if (providerIds.includes('phone') || Boolean(firebaseUser.phoneNumber)) {
+    return 'phone';
   }
-  try {
-    const snap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
+  return 'email';
+}
+
+export function isPasswordOnlyUnverifiedUser(firebaseUser: User): boolean {
+  const providerIds = (firebaseUser.providerData || []).map((p) => p.providerId);
+  const isPasswordProvider =
+    providerIds.includes('password') &&
+    !providerIds.includes('google.com') &&
+    !providerIds.includes('facebook.com') &&
+    !providerIds.includes('phone');
+  return isPasswordProvider && !firebaseUser.emailVerified;
+}
+
+export function checkIsAdminUser(firebaseUser: User): boolean {
+  return Boolean(
+    firebaseUser.emailVerified && isBootstrappedAdminEmail(firebaseUser.email)
+  );
 }
 
 export async function resolveInviteCodeInfo(
@@ -193,18 +224,28 @@ async function ensureAdminPlatformSetup(
   }
 }
 
-export async function syncFirebaseUserAccount(
+async function performSyncFirebaseUserAccount(
   firebaseUser: User,
   inviteCodeInput?: string
 ): Promise<UserAccount> {
   const uid = firebaseUser.uid;
-  const email = (firebaseUser.email || '').trim().toLowerCase();
+  const provider = detectAuthProvider(firebaseUser);
+  const rawEmail = (firebaseUser.email || '').trim().toLowerCase();
+  const validEmail = rawEmail.length >= 3 && rawEmail.length <= 160 ? rawEmail : undefined;
+  const rawPhone = (firebaseUser.phoneNumber || '').trim();
+  const validPhone =
+    rawPhone.length >= 10 &&
+    rawPhone.length <= 20 &&
+    /^\+?[0-9]{10,18}$/.test(rawPhone)
+      ? rawPhone
+      : undefined;
   const displayName = (
     firebaseUser.displayName?.trim() ||
-    email.split('@')[0] ||
-    'Investor'
+    (validEmail ? validEmail.split('@')[0] : '') ||
+    (validPhone ? `Member ${validPhone.slice(-4)}` : 'Investor')
   ).slice(0, 120);
-  const isAdmin = await checkIsAdminUser(firebaseUser);
+  const isAdmin = checkIsAdminUser(firebaseUser);
+  const effectiveInviteInput = inviteCodeInput || pendingInviteCodeInput;
 
   const userRef = doc(db, 'users', uid);
   let userSnap;
@@ -215,10 +256,14 @@ export async function syncFirebaseUserAccount(
   }
 
   let inviteCode = '';
+  let resolvedFullName = displayName;
+  let resolvedProvider: AuthProviderType = provider;
+  let resolvedEmail: string | undefined = validEmail;
+  let resolvedPhone: string | undefined = validPhone;
 
   if (!userSnap.exists()) {
     inviteCode = generateInviteCode(uid);
-    const cleanedRef = sanitizeInviteCode(inviteCodeInput);
+    const cleanedRef = sanitizeInviteCode(effectiveInviteInput);
     let inviterUid: string | undefined;
     let inviterCodeToSave: string | undefined;
 
@@ -234,8 +279,7 @@ export async function syncFirebaseUserAccount(
     const userPayload: Record<string, unknown> = {
       uid,
       fullName: displayName,
-      provider: 'google',
-      email,
+      provider,
       inviteCode,
       balance: 0,
       investedPrincipal: 0,
@@ -243,6 +287,12 @@ export async function syncFirebaseUserAccount(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (validEmail) {
+      userPayload.email = validEmail;
+    }
+    if (validPhone) {
+      userPayload.phone = validPhone;
+    }
     if (inviterCodeToSave) {
       userPayload.invitedBy = inviterCodeToSave;
     }
@@ -267,19 +317,40 @@ export async function syncFirebaseUserAccount(
 
     try {
       await batch.commit();
+      pendingInviteCodeInput = undefined;
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+      // Handle cross-tab race where the user profile was just created by another tab
+      try {
+        const retrySnap = await getDoc(userRef);
+        if (retrySnap.exists()) {
+          const existing = retrySnap.data() as FirestoreUserDoc;
+          inviteCode = existing.inviteCode || inviteCode;
+          pendingInviteCodeInput = undefined;
+        } else {
+          handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+        }
+      } catch (retryErr) {
+        if (retryErr instanceof Error && retryErr.message.startsWith('{')) {
+          throw retryErr;
+        }
+        handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+      }
     }
   } else {
     const existing = userSnap.data() as FirestoreUserDoc;
     inviteCode = existing.inviteCode || generateInviteCode(uid);
+    resolvedFullName = existing.fullName || displayName;
+    resolvedProvider = existing.provider || provider;
+    resolvedEmail = existing.email || validEmail;
+    resolvedPhone = existing.phone || validPhone;
+    pendingInviteCodeInput = undefined;
     try {
       const inviteSnap = await getDoc(doc(db, 'inviteCodes', inviteCode));
       if (!inviteSnap.exists()) {
         await setDoc(doc(db, 'inviteCodes', inviteCode), {
           code: inviteCode,
           ownerUid: uid,
-          ownerName: existing.fullName || displayName,
+          ownerName: resolvedFullName,
           createdAt: serverTimestamp(),
         });
       }
@@ -289,17 +360,89 @@ export async function syncFirebaseUserAccount(
   }
 
   if (isAdmin) {
-    await ensureAdminPlatformSetup(uid, displayName);
+    await ensureAdminPlatformSetup(uid, resolvedFullName);
   }
 
-  return {
+  let resolvedAvatarId: string | undefined;
+  if (userSnap.exists()) {
+    resolvedAvatarId = (userSnap.data() as FirestoreUserDoc).avatarId;
+  }
+
+  const account: UserAccount = {
     id: uid,
-    fullName: displayName,
-    provider: 'google',
-    email,
+    fullName: resolvedFullName,
+    provider: resolvedProvider,
     inviteCode,
     role: isAdmin ? 'admin' : 'user',
   };
+  if (resolvedAvatarId) account.avatarId = resolvedAvatarId;
+  if (resolvedEmail) account.email = resolvedEmail;
+  if (resolvedPhone) account.phone = resolvedPhone;
+  return account;
+}
+
+export async function updateUserProfileFirestore(
+  userId: string,
+  payload: { fullName?: string; avatarId?: string }
+): Promise<{ fullName?: string; avatarId?: string }> {
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  const result: { fullName?: string; avatarId?: string } = {};
+
+  if (typeof payload.fullName === 'string') {
+    const clean = payload.fullName.trim().slice(0, 120);
+    if (!clean) {
+      throw new Error('Please enter a valid name.');
+    }
+    updates.fullName = clean;
+    result.fullName = clean;
+  }
+
+  if (typeof payload.avatarId === 'string') {
+    const allowed = new Set([
+      'cartoon-1',
+      'cartoon-2',
+      'cartoon-3',
+      'cartoon-4',
+      'cartoon-5',
+      'cartoon-6',
+    ]);
+    if (!allowed.has(payload.avatarId)) {
+      throw new Error('Selected avatar is not valid.');
+    }
+    updates.avatarId = payload.avatarId;
+    result.avatarId = payload.avatarId;
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', userId), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+  }
+
+  return result;
+}
+
+export function syncFirebaseUserAccount(
+  firebaseUser: User,
+  inviteCodeInput?: string
+): Promise<UserAccount> {
+  if (inviteCodeInput) {
+    setPendingInviteCode(inviteCodeInput);
+  }
+  const existing = pendingUserSyncs.get(firebaseUser.uid);
+  if (existing) {
+    return existing;
+  }
+  const promise = performSyncFirebaseUserAccount(
+    firebaseUser,
+    inviteCodeInput
+  ).finally(() => {
+    pendingUserSyncs.delete(firebaseUser.uid);
+  });
+  pendingUserSyncs.set(firebaseUser.uid, promise);
+  return promise;
 }
 
 async function fetchPlatformSettings(): Promise<{
@@ -327,137 +470,245 @@ async function fetchPlatformSettings(): Promise<{
   }
 }
 
-async function processUserProfitIfDue(
-  userDoc: FirestoreUserDoc,
-  settings: { rate: number; autoProfitEnabled: boolean }
-): Promise<boolean> {
-  if (
-    !settings.autoProfitEnabled ||
-    !Number.isFinite(settings.rate) ||
-    settings.rate <= 0
-  ) {
-    return false;
+function mapUserPlan(data: Record<string, unknown>, id: string): PurchasedPlan {
+  const durationDays = Number(data.durationDays || PLAN_DURATION_DAYS);
+  const daysCredited = Number(data.daysCredited || 0);
+  const status =
+    data.status === 'Completed' || daysCredited >= durationDays
+      ? 'Completed'
+      : 'Active';
+  const lastProfitAt = toIso(data.lastProfitAt);
+  const basePlan: PurchasedPlan = {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'Member'),
+    planId: String(data.planId || ''),
+    planName: String(data.planName || 'Plan'),
+    amount: Number(data.amount || 0),
+    dailyRate: Number(data.dailyRate || 8),
+    dailyProfit: Number(data.dailyProfit || 0),
+    durationDays,
+    daysCredited,
+    totalEarned: Number(data.totalEarned || 0),
+    status,
+    purchasedAt: toIso(data.purchasedAt),
+    lastProfitAt,
+    nextProfitAt: null,
+  };
+  basePlan.nextProfitAt = getNextPlanPayoutIso(basePlan);
+  return basePlan;
+}
+
+export async function purchasePlanFirestore(
+  user: UserAccount,
+  planId: string
+): Promise<void> {
+  const plan = INVESTMENT_PLANS.find((p) => p.id === planId);
+  if (!plan) {
+    throw new Error('Selected plan is not available.');
   }
 
-  const principal = getEffectivePrincipal(userDoc);
-  if (principal <= 0 || !userDoc.lastProfitAt) {
-    return false;
+  const userRef = doc(db, 'users', user.id);
+  let userSnap;
+  try {
+    userSnap = await getDoc(userRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${user.id}`);
+  }
+  if (!userSnap.exists()) {
+    throw new Error('Account record not found.');
+  }
+  const userDoc = userSnap.data() as FirestoreUserDoc;
+  const currentBalance = Number(userDoc.balance || 0);
+  if (currentBalance < plan.amount) {
+    throw new Error(
+      `Insufficient available balance. Deposit at least Rs. ${(plan.amount - currentBalance).toFixed(2)} more to purchase ${plan.name}.`
+    );
   }
 
-  const lastMs = toMillis(userDoc.lastProfitAt);
-  if (lastMs <= 0) return false;
-
-  const elapsedMs = Date.now() - lastMs;
-  const daysElapsed = Math.floor(elapsedMs / PROFIT_INTERVAL_MS);
-  if (daysElapsed < 1) {
-    return false;
-  }
-
-  const daysToCredit = Math.min(daysElapsed, 365);
-  const dailyProfit = roundCurrency((principal * settings.rate) / 100);
-  const totalAdded = roundCurrency(dailyProfit * daysToCredit);
-  if (totalAdded <= 0) {
-    return false;
-  }
-
+  const userPlanId = makeDocId('pln');
+  const nextBalance = roundCurrency(currentBalance - plan.amount);
   const batch = writeBatch(db);
-  const userRef = doc(db, 'users', userDoc.uid);
-  const profitId = makeDocId('prf');
 
-  batch.update(userRef, {
-    balance: roundCurrency(userDoc.balance + totalAdded),
-    totalProfitEarned: roundCurrency((userDoc.totalProfitEarned || 0) + totalAdded),
+  batch.set(doc(db, 'userPlans', userPlanId), {
+    id: userPlanId,
+    userId: user.id,
+    userName: (userDoc.fullName || user.fullName || 'Member').slice(0, 120),
+    planId: plan.id,
+    planName: plan.name,
+    amount: plan.amount,
+    dailyRate: plan.dailyRate,
+    dailyProfit: plan.dailyProfit,
+    durationDays: PLAN_DURATION_DAYS,
+    daysCredited: 0,
+    totalEarned: 0,
+    status: 'Active',
+    purchasedAt: serverTimestamp(),
     lastProfitAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(db, 'profits', profitId), {
-    id: profitId,
-    userId: userDoc.uid,
-    userName: userDoc.fullName,
-    principal,
-    rate: settings.rate,
-    amount: totalAdded,
-    creditedAt: serverTimestamp(),
+  batch.update(userRef, {
+    balance: nextBalance,
+    lastPlanId: userPlanId,
+    updatedAt: serverTimestamp(),
   });
 
   try {
     await batch.commit();
-    return true;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${userDoc.uid}`);
+    handleFirestoreError(err, OperationType.CREATE, `userPlans/${userPlanId}`);
   }
 }
 
-async function processAllUsersProfitIfDue(
-  settings: { rate: number; autoProfitEnabled: boolean },
-  users: FirestoreUserDoc[]
+async function processUserPlanProfitsIfDue(
+  userDoc: FirestoreUserDoc,
+  userPlans: PurchasedPlan[]
 ): Promise<boolean> {
-  if (
-    !settings.autoProfitEnabled ||
-    !Number.isFinite(settings.rate) ||
-    settings.rate <= 0
-  ) {
-    return false;
-  }
-
   const nowMs = Date.now();
-  const batch = writeBatch(db);
-  let hasWrites = false;
+  let runningBalance = Number(userDoc.balance || 0);
+  let runningTotalProfit = Number(userDoc.totalProfitEarned || 0);
+  let anyCredited = false;
 
-  for (const userDoc of users) {
-    const principal = getEffectivePrincipal(userDoc);
-    if (principal <= 0) continue;
-
-    if (!userDoc.lastProfitAt) {
-      batch.update(doc(db, 'users', userDoc.uid), {
-        lastProfitAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      hasWrites = true;
+  for (const plan of userPlans) {
+    if (plan.status !== 'Active' || plan.daysCredited >= plan.durationDays) {
       continue;
     }
-
-    const lastMs = toMillis(userDoc.lastProfitAt);
+    const lastMs = toMillis(plan.lastProfitAt);
     if (lastMs <= 0) continue;
 
     const daysElapsed = Math.floor((nowMs - lastMs) / PROFIT_INTERVAL_MS);
     if (daysElapsed < 1) continue;
 
-    const daysToCredit = Math.min(daysElapsed, 365);
-    const dailyProfit = roundCurrency((principal * settings.rate) / 100);
-    const totalAdded = roundCurrency(dailyProfit * daysToCredit);
-    if (totalAdded <= 0) continue;
+    const remainingDays = Math.max(0, plan.durationDays - plan.daysCredited);
+    const daysToCredit = Math.min(daysElapsed, remainingDays);
+    if (daysToCredit < 1) continue;
 
+    const addedProfit = roundCurrency(plan.dailyProfit * daysToCredit);
+    if (addedProfit <= 0) continue;
+
+    const nextDays = plan.daysCredited + daysToCredit;
+    const nextPlanEarned = roundCurrency(plan.totalEarned + addedProfit);
+    const nextStatus = nextDays >= plan.durationDays ? 'Completed' : 'Active';
+    const nextBalance = roundCurrency(runningBalance + addedProfit);
+    const nextTotalProfit = roundCurrency(runningTotalProfit + addedProfit);
     const profitId = makeDocId('prf');
-    batch.update(doc(db, 'users', userDoc.uid), {
-      balance: roundCurrency(userDoc.balance + totalAdded),
-      totalProfitEarned: roundCurrency(
-        (userDoc.totalProfitEarned || 0) + totalAdded
-      ),
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'userPlans', plan.id), {
+      daysCredited: nextDays,
+      totalEarned: nextPlanEarned,
       lastProfitAt: serverTimestamp(),
+      status: nextStatus,
+    });
+    batch.update(doc(db, 'users', userDoc.uid), {
+      balance: nextBalance,
+      totalProfitEarned: nextTotalProfit,
+      lastProfitAt: serverTimestamp(),
+      lastProfitPlanId: plan.id,
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(db, 'profits', profitId), {
       id: profitId,
       userId: userDoc.uid,
       userName: userDoc.fullName,
-      principal,
-      rate: settings.rate,
-      amount: totalAdded,
+      planName: plan.planName,
+      principal: plan.amount,
+      rate: plan.dailyRate,
+      amount: addedProfit,
       creditedAt: serverTimestamp(),
     });
-    hasWrites = true;
+
+    try {
+      await batch.commit();
+      runningBalance = nextBalance;
+      runningTotalProfit = nextTotalProfit;
+      anyCredited = true;
+    } catch {
+      // Stop claiming further plans if a transient/clock rule rejected this one
+      break;
+    }
   }
 
-  if (!hasWrites) return false;
+  return anyCredited;
+}
 
-  try {
-    await batch.commit();
-    return true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'users');
+async function processAllUsersPlanProfitsIfDue(
+  usersList: FirestoreUserDoc[],
+  allPlans: PurchasedPlan[]
+): Promise<boolean> {
+  const usersMap = new Map<string, FirestoreUserDoc>();
+  for (const u of usersList) {
+    usersMap.set(u.uid, u);
   }
+
+  const nowMs = Date.now();
+  let anyCredited = false;
+
+  for (const plan of allPlans) {
+    if (plan.status !== 'Active' || plan.daysCredited >= plan.durationDays) {
+      continue;
+    }
+    const owner = usersMap.get(plan.userId);
+    if (!owner) continue;
+
+    const lastMs = toMillis(plan.lastProfitAt);
+    if (lastMs <= 0) continue;
+
+    const daysElapsed = Math.floor((nowMs - lastMs) / PROFIT_INTERVAL_MS);
+    if (daysElapsed < 1) continue;
+
+    const remainingDays = Math.max(0, plan.durationDays - plan.daysCredited);
+    const daysToCredit = Math.min(daysElapsed, remainingDays);
+    if (daysToCredit < 1) continue;
+
+    const addedProfit = roundCurrency(plan.dailyProfit * daysToCredit);
+    if (addedProfit <= 0) continue;
+
+    const nextDays = plan.daysCredited + daysToCredit;
+    const nextPlanEarned = roundCurrency(plan.totalEarned + addedProfit);
+    const nextStatus = nextDays >= plan.durationDays ? 'Completed' : 'Active';
+    const nextBalance = roundCurrency((Number(owner.balance) || 0) + addedProfit);
+    const nextTotalProfit = roundCurrency(
+      (Number(owner.totalProfitEarned) || 0) + addedProfit
+    );
+    const profitId = makeDocId('prf');
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'userPlans', plan.id), {
+      daysCredited: nextDays,
+      totalEarned: nextPlanEarned,
+      lastProfitAt: serverTimestamp(),
+      status: nextStatus,
+    });
+    batch.update(doc(db, 'users', owner.uid), {
+      balance: nextBalance,
+      totalProfitEarned: nextTotalProfit,
+      lastProfitAt: serverTimestamp(),
+      lastProfitPlanId: plan.id,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'profits', profitId), {
+      id: profitId,
+      userId: owner.uid,
+      userName: owner.fullName,
+      planName: plan.planName,
+      principal: plan.amount,
+      rate: plan.dailyRate,
+      amount: addedProfit,
+      creditedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      owner.balance = nextBalance;
+      owner.totalProfitEarned = nextTotalProfit;
+      anyCredited = true;
+    } catch {
+      // Skip if clock skew or already credited
+    }
+  }
+
+  return anyCredited;
 }
 
 function mapAdminAccount(data: Record<string, unknown>, id: string): AdminAccount {
@@ -485,6 +736,7 @@ function mapRequest(data: Record<string, unknown>, id: string): InvestRequest {
     accountName: String(data.accountName || ''),
     accountNumber: String(data.accountNumber || ''),
     info: String(data.info || ''),
+    hasProof: Boolean(data.hasProof),
     status,
     createdAt: toIso(data.createdAt),
     processedAt: data.processedAt ? toIso(data.processedAt) : undefined,
@@ -496,6 +748,7 @@ function mapProfit(data: Record<string, unknown>, id: string): ProfitRecord {
     id,
     userId: String(data.userId || ''),
     userName: String(data.userName || ''),
+    planName: data.planName ? String(data.planName) : undefined,
     principal: Number(data.principal || 0),
     rate: Number(data.rate || 0),
     amount: Number(data.amount || 0),
@@ -568,13 +821,29 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
       handleFirestoreError(err, OperationType.LIST, 'users');
     }
 
-    const credited = await processAllUsersProfitIfDue(settings, usersList);
+    let allPlans: PurchasedPlan[] = [];
+    try {
+      const plansSnap = await getDocs(
+        query(collection(db, 'userPlans'), orderBy('purchasedAt', 'desc'), limit(200))
+      );
+      allPlans = plansSnap.docs.map((d) => mapUserPlan(d.data(), d.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'userPlans');
+    }
+
+    const credited = await processAllUsersPlanProfitsIfDue(usersList, allPlans);
     if (credited) {
       try {
-        const usersSnap = await getDocs(query(collection(db, 'users'), limit(200)));
+        const [usersSnap, plansSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users'), limit(200))),
+          getDocs(
+            query(collection(db, 'userPlans'), orderBy('purchasedAt', 'desc'), limit(200))
+          ),
+        ]);
         usersList = usersSnap.docs.map((d) => d.data() as FirestoreUserDoc);
+        allPlans = plansSnap.docs.map((d) => mapUserPlan(d.data(), d.id));
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'users');
+        handleFirestoreError(err, OperationType.LIST, 'userPlans');
       }
     }
 
@@ -608,11 +877,15 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
       handleFirestoreError(err, OperationType.LIST, 'helpMessages');
     }
 
+    const activePlans = allPlans.filter((p) => p.status === 'Active');
     const totalUserBalances = roundCurrency(
       usersList.reduce((sum, u) => sum + (Number(u.balance) || 0), 0)
     );
     const totalActivePrincipal = roundCurrency(
-      usersList.reduce((sum, u) => sum + getEffectivePrincipal(u), 0)
+      activePlans.reduce((sum, p) => sum + p.amount, 0)
+    );
+    const totalDailyProfit = roundCurrency(
+      activePlans.reduce((sum, p) => sum + p.dailyProfit, 0)
     );
     const totalProfitPaid = roundCurrency(
       profits.reduce((sum, p) => sum + p.amount, 0)
@@ -620,11 +893,13 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
 
     const dashboard: InvestProData = {
       balance: totalUserBalances,
-      rate: settings.rate,
-      autoProfitEnabled: settings.autoProfitEnabled,
+      rate: 8,
+      autoProfitEnabled: true,
       activePrincipal: totalActivePrincipal,
       totalProfitEarned: totalProfitPaid,
+      dailyAutoProfit: totalDailyProfit,
       nextProfitAt: null,
+      purchasedPlans: allPlans,
       profits,
       adminAccounts,
       requests,
@@ -633,13 +908,15 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
     };
 
     const adminOverview: AdminOverviewData = {
-      rate: settings.rate,
-      autoProfitEnabled: settings.autoProfitEnabled,
+      rate: 8,
+      autoProfitEnabled: true,
       adminAccounts,
       requests,
       help,
       profits,
+      userPlans: allPlans,
       usersCount: usersList.length,
+      activePlansCount: activePlans.length,
       totalUserBalances,
       totalActivePrincipal,
       totalProfitPaid,
@@ -659,14 +936,42 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
     handleFirestoreError(err, OperationType.GET, `users/${user.id}`);
   }
 
-  if (userDoc) {
-    const credited = await processUserProfitIfDue(userDoc, settings);
+  let purchasedPlans: PurchasedPlan[] = [];
+  try {
+    const plansSnap = await getDocs(
+      query(
+        collection(db, 'userPlans'),
+        where('userId', '==', user.id),
+        limit(100)
+      )
+    );
+    purchasedPlans = plansSnap.docs
+      .map((d) => mapUserPlan(d.data(), d.id))
+      .sort((a, b) => (a.purchasedAt < b.purchasedAt ? 1 : -1));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'userPlans');
+  }
+
+  if (userDoc && purchasedPlans.length > 0) {
+    const credited = await processUserPlanProfitsIfDue(userDoc, purchasedPlans);
     if (credited) {
       try {
-        const refreshed = await getDoc(doc(db, 'users', user.id));
-        if (refreshed.exists()) {
-          userDoc = refreshed.data() as FirestoreUserDoc;
+        const [refreshedUser, refreshedPlans] = await Promise.all([
+          getDoc(doc(db, 'users', user.id)),
+          getDocs(
+            query(
+              collection(db, 'userPlans'),
+              where('userId', '==', user.id),
+              limit(100)
+            )
+          ),
+        ]);
+        if (refreshedUser.exists()) {
+          userDoc = refreshedUser.data() as FirestoreUserDoc;
         }
+        purchasedPlans = refreshedPlans.docs
+          .map((d) => mapUserPlan(d.data(), d.id))
+          .sort((a, b) => (a.purchasedAt < b.purchasedAt ? 1 : -1));
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, `users/${user.id}`);
       }
@@ -721,26 +1026,31 @@ export async function fetchWorkspaceData(user: UserAccount): Promise<{
     handleFirestoreError(err, OperationType.LIST, 'helpMessages');
   }
 
+  const activePlans = purchasedPlans.filter((p) => p.status === 'Active');
   const balance = userDoc ? Number(userDoc.balance || 0) : 0;
-  const activePrincipal = userDoc ? getEffectivePrincipal(userDoc) : 0;
+  const activePrincipal = roundCurrency(
+    activePlans.reduce((sum, p) => sum + p.amount, 0)
+  );
+  const dailyAutoProfit = roundCurrency(
+    activePlans.reduce((sum, p) => sum + p.dailyProfit, 0)
+  );
   const totalProfitEarned = userDoc ? Number(userDoc.totalProfitEarned || 0) : 0;
   const nextProfitAt =
-    activePrincipal > 0 &&
-    settings.autoProfitEnabled &&
-    userDoc?.lastProfitAt
-      ? new Date(
-          toMillis(userDoc.lastProfitAt) + PROFIT_INTERVAL_MS
-        ).toISOString()
-      : null;
+    activePlans
+      .map((p) => p.nextProfitAt)
+      .filter((t): t is string => Boolean(t))
+      .sort()[0] ?? null;
 
   return {
     dashboard: {
       balance,
       rate: settings.rate,
-      autoProfitEnabled: settings.autoProfitEnabled,
+      autoProfitEnabled: true,
       activePrincipal,
       totalProfitEarned,
+      dailyAutoProfit,
       nextProfitAt,
+      purchasedPlans,
       profits,
       adminAccounts,
       requests,
@@ -759,27 +1069,59 @@ export async function submitDepositFirestore(
     accountName: string;
     accountNumber: string;
     trx: string;
+    proofImageDataUrl?: string;
   }
 ): Promise<void> {
   const id = makeDocId('req');
+  const hasProof = Boolean(payload.proofImageDataUrl);
+  const requestPayload: Record<string, unknown> = {
+    id,
+    userId: user.id,
+    userName: user.fullName.trim().slice(0, 120),
+    userContact: (user.email ?? user.phone ?? '').slice(0, 160),
+    type: 'Deposit',
+    amount: payload.amount,
+    method: payload.method,
+    accountName: payload.accountName.trim().slice(0, 120),
+    accountNumber: payload.accountNumber.trim().slice(0, 30),
+    info: payload.trx.trim().slice(0, 200),
+    status: 'Pending',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (hasProof) {
+    requestPayload.hasProof = true;
+  }
+
   try {
-    await setDoc(doc(db, 'requests', id), {
-      id,
-      userId: user.id,
-      userName: user.fullName.trim().slice(0, 120),
-      userContact: (user.email ?? user.phone ?? '').slice(0, 160),
-      type: 'Deposit',
-      amount: payload.amount,
-      method: payload.method,
-      accountName: payload.accountName.trim().slice(0, 120),
-      accountNumber: payload.accountNumber.trim().slice(0, 30),
-      info: payload.trx.trim().slice(0, 200),
-      status: 'Pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (hasProof && payload.proofImageDataUrl) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'requests', id), requestPayload);
+      batch.set(doc(db, 'depositProofs', id), {
+        requestId: id,
+        userId: user.id,
+        imageData: payload.proofImageDataUrl,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } else {
+      await setDoc(doc(db, 'requests', id), requestPayload);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `requests/${id}`);
+  }
+}
+
+export async function fetchDepositProofFirestore(
+  requestId: string
+): Promise<string | null> {
+  try {
+    const snap = await getDoc(doc(db, 'depositProofs', requestId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { imageData?: unknown };
+    return typeof data.imageData === 'string' ? data.imageData : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `depositProofs/${requestId}`);
   }
 }
 
@@ -834,64 +1176,7 @@ export async function submitHelpFirestore(
   }
 }
 
-export async function saveRateFirestore(rate: number): Promise<void> {
-  const settings = await fetchPlatformSettings();
-  try {
-    const usersSnap = await getDocs(query(collection(db, 'users'), limit(200)));
-    const usersList = usersSnap.docs.map((d) => d.data() as FirestoreUserDoc);
-    await processAllUsersProfitIfDue(settings, usersList);
-  } catch {
-    // Continue updating rate
-  }
 
-  try {
-    await setDoc(doc(db, 'settings', 'platform'), {
-      rate,
-      autoProfitEnabled: settings.autoProfitEnabled,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, 'settings/platform');
-  }
-}
-
-export async function toggleAutoProfitFirestore(enabled: boolean): Promise<void> {
-  const settings = await fetchPlatformSettings();
-  let usersList: FirestoreUserDoc[] = [];
-  try {
-    const usersSnap = await getDocs(query(collection(db, 'users'), limit(200)));
-    usersList = usersSnap.docs.map((d) => d.data() as FirestoreUserDoc);
-    if (settings.autoProfitEnabled) {
-      await processAllUsersProfitIfDue(settings, usersList);
-    }
-  } catch {
-    // Ignore transient profit pass error
-  }
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'settings', 'platform'), {
-    rate: settings.rate,
-    autoProfitEnabled: enabled,
-    updatedAt: serverTimestamp(),
-  });
-
-  if (enabled) {
-    for (const u of usersList) {
-      if (getEffectivePrincipal(u) > 0) {
-        batch.update(doc(db, 'users', u.uid), {
-          lastProfitAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-  }
-
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, 'settings/platform');
-  }
-}
 
 export async function addAdminAccountFirestore(payload: {
   method: PaymentMethod;
@@ -962,27 +1247,48 @@ export async function approveRequestFirestore(
   const batch = writeBatch(db);
 
   if (reqType === 'Deposit') {
-    const prevPrincipal = getEffectivePrincipal(owner);
-    const nextBalance = roundCurrency(owner.balance + amount);
-    const nextPrincipal = roundCurrency(prevPrincipal + amount);
-    const userUpdate: Record<string, unknown> = {
-      balance: nextBalance,
-      investedPrincipal: nextPrincipal,
-      updatedAt: serverTimestamp(),
-    };
-    if (prevPrincipal <= 0 || !owner.lastProfitAt) {
-      userUpdate.lastProfitAt = serverTimestamp();
+    const infoStr = String(reqData.info || '');
+    const matchedPlan = INVESTMENT_PLANS.find(
+      (p) =>
+        p.amount === amount && infoStr.includes(`Plan: ${p.name}`)
+    );
+
+    if (matchedPlan) {
+      const userPlanId = makeDocId('pln');
+      const nextInvested = roundCurrency(
+        Number(owner.investedPrincipal || 0) + matchedPlan.amount
+      );
+      batch.set(doc(db, 'userPlans', userPlanId), {
+        id: userPlanId,
+        userId: owner.uid,
+        userName: (owner.fullName || String(reqData.userName || 'Member')).slice(0, 120),
+        planId: matchedPlan.id,
+        planName: matchedPlan.name,
+        amount: matchedPlan.amount,
+        dailyRate: matchedPlan.dailyRate,
+        dailyProfit: matchedPlan.dailyProfit,
+        durationDays: PLAN_DURATION_DAYS,
+        daysCredited: 0,
+        totalEarned: 0,
+        status: 'Active',
+        purchasedAt: serverTimestamp(),
+        lastProfitAt: serverTimestamp(),
+      });
+      batch.update(ownerRef, {
+        investedPrincipal: nextInvested,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const nextBalance = roundCurrency(owner.balance + amount);
+      batch.update(ownerRef, {
+        balance: nextBalance,
+        updatedAt: serverTimestamp(),
+      });
     }
-    batch.update(ownerRef, userUpdate);
   } else {
     const nextBalance = roundCurrency(owner.balance - amount);
-    const nextPrincipal =
-      nextBalance < (owner.investedPrincipal || 0)
-        ? nextBalance
-        : owner.investedPrincipal || 0;
     batch.update(ownerRef, {
       balance: nextBalance,
-      investedPrincipal: nextPrincipal,
       updatedAt: serverTimestamp(),
     });
   }
@@ -1039,6 +1345,7 @@ export async function resetLedgerFirestore(): Promise<void> {
   const collectionsToClear = [
     'requests',
     'profits',
+    'userPlans',
     'helpMessages',
     'adminAccounts',
   ] as const;
@@ -1190,6 +1497,11 @@ export async function fetchAdminChatThreadsFirestore(): Promise<
     handleFirestoreError(err, OperationType.LIST, 'users');
   }
 
+  const userProviderMap = new Map<string, AuthProviderType>();
+  for (const u of usersList) {
+    userProviderMap.set(u.uid, u.provider || 'google');
+  }
+
   let threadsMap = new Map<string, ChatThreadSummary>();
   try {
     const threadSnap = await getDocs(
@@ -1201,7 +1513,7 @@ export async function fetchAdminChatThreadsFirestore(): Promise<
         userId: d.id,
         userName: String(data.userName || 'User'),
         userContact: String(data.userContact || ''),
-        provider: 'google',
+        provider: userProviderMap.get(d.id) || 'google',
         lastMessage: String(data.lastMessage || ''),
         lastAt: toIso(data.lastAt),
         messageCount: Number(data.messageCount || 0),
@@ -1216,8 +1528,8 @@ export async function fetchAdminChatThreadsFirestore(): Promise<
       threadsMap.set(u.uid, {
         userId: u.uid,
         userName: u.fullName,
-        userContact: u.email,
-        provider: 'google',
+        userContact: u.email || u.phone || '',
+        provider: u.provider || 'google',
         lastMessage: '',
         lastAt: toIso(u.createdAt),
         messageCount: 0,
@@ -1281,7 +1593,9 @@ export async function sendChatMessageFirestore(
     isAdmin ? targetThread?.userName || 'User' : sender.fullName
   ).slice(0, 120);
   const threadUserContact = (
-    isAdmin ? targetThread?.userContact || '' : sender.email ?? ''
+    isAdmin
+      ? targetThread?.userContact || ''
+      : sender.email ?? sender.phone ?? ''
   ).slice(0, 160);
 
   const threadRef = doc(db, 'chatThreads', threadUserId);

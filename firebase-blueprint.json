@@ -70,15 +70,26 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^cartoon-[1-6]$"
+        },
         "provider": {
           "type": "string",
-          "enum": ["google"],
+          "enum": ["google", "email", "phone", "facebook"],
           "maxLength": 20
         },
         "email": {
           "type": "string",
-          "format": "email",
           "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "pattern": "^\\+?[0-9]{10,18}$"
         },
         "inviteCode": {
           "type": "string",
@@ -104,6 +115,18 @@
           "type": "string",
           "format": "date-time"
         },
+        "lastPlanId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastProfitPlanId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -117,7 +140,6 @@
         "uid",
         "fullName",
         "provider",
-        "email",
         "inviteCode",
         "balance",
         "investedPrincipal",
@@ -243,6 +265,9 @@
           "type": "string",
           "maxLength": 200
         },
+        "hasProof": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": ["Pending", "Approved", "Rejected"],
@@ -277,6 +302,35 @@
         "updatedAt"
       ]
     },
+    "DepositProof": {
+      "title": "DepositProof",
+      "description": "Compressed payment receipt screenshot attached to a deposit request.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imageData": {
+          "type": "string",
+          "minLength": 100,
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["requestId", "userId", "imageData", "createdAt"]
+    },
     "ProfitRecord": {
       "title": "ProfitRecord",
       "description": "Immutable 24-hour automatic daily profit credit log entry.",
@@ -299,6 +353,10 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "planName": {
+          "type": "string",
+          "maxLength": 80
+        },
         "principal": {
           "type": "number"
         },
@@ -314,6 +372,85 @@
         }
       },
       "required": ["id", "userId", "userName", "principal", "rate", "amount", "creditedAt"]
+    },
+    "UserPlan": {
+      "title": "UserPlan",
+      "description": "Purchased 90-day investment plan with fixed minimum 8% daily profit.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["plan-100", "plan-250", "plan-500", "plan-1000", "plan-2000", "plan-3000", "plan-4000", "plan-5000"]
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "amount": {
+          "type": "number"
+        },
+        "dailyRate": {
+          "type": "number"
+        },
+        "dailyProfit": {
+          "type": "number"
+        },
+        "durationDays": {
+          "type": "number"
+        },
+        "daysCredited": {
+          "type": "number"
+        },
+        "totalEarned": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Completed"]
+        },
+        "purchasedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastProfitAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userName",
+        "planId",
+        "planName",
+        "amount",
+        "dailyRate",
+        "dailyProfit",
+        "durationDays",
+        "daysCredited",
+        "totalEarned",
+        "status",
+        "purchasedAt",
+        "lastProfitAt"
+      ]
     },
     "HelpMessage": {
       "title": "HelpMessage",
@@ -493,9 +630,17 @@
       "schema": { "$ref": "#/entities/InvestRequest" },
       "description": "Deposit and withdrawal requests."
     },
+    "/depositProofs/{requestId}": {
+      "schema": { "$ref": "#/entities/DepositProof" },
+      "description": "Payment screenshot proof attached to a deposit request."
+    },
     "/profits/{profitId}": {
       "schema": { "$ref": "#/entities/ProfitRecord" },
       "description": "Automatic daily profit payout ledger."
+    },
+    "/userPlans/{userPlanId}": {
+      "schema": { "$ref": "#/entities/UserPlan" },
+      "description": "Purchased 90-day investment plans per user."
     },
     "/helpMessages/{helpId}": {
       "schema": { "$ref": "#/entities/HelpMessage" },

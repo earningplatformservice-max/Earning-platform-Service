@@ -27,7 +27,7 @@ export function ShareView({
     null
   );
   const [customNote, setCustomNote] = useState(
-    'Join me on Invest Pro! Open this link to create your account and get started:'
+    'Invest Pro Platform — Aap aayein, deposit karein aur earning karein! Create your account using this link:'
   );
 
   const shareUrl = useMemo(() => {
@@ -46,7 +46,7 @@ export function ShareView({
     const trimmed = customNote.trim();
     const intro =
       trimmed ||
-      'Join me on Invest Pro! Open this link to create your account:';
+      'Invest Pro Platform — Aap aayein, deposit karein aur earning karein! Create your account using this link:';
     return `${intro}\n${shareUrl}\nInvite Code: ${effectiveCode}`;
   }, [customNote, shareUrl, effectiveCode]);
 
@@ -79,8 +79,8 @@ export function ShareView({
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: 'Join Invest Pro',
-          text: `${customNote.trim() || 'Join me on Invest Pro!'} (Invite Code: ${effectiveCode})`,
+          title: 'Invest Pro — Deposit & Earn Daily',
+          text: `${customNote.trim() || 'Invest Pro Platform — Aap aayein, deposit karein aur earning karein!'} (Invite Code: ${effectiveCode})`,
           url: shareUrl,
         });
         return;

@@ -1,7 +1,8 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Image as ImageIcon,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -13,17 +14,21 @@ import {
   formatCurrency,
   formatTimestamp,
   HelpMessage,
+  INVESTMENT_PLANS,
   InvestRequest,
   PaymentMethod,
+  PLAN_DURATION_DAYS,
   ProfitRecord,
+  PurchasedPlan,
   RequestStatus,
 } from '../types/investPro';
+import { PaymentProofModal } from './PaymentProofModal';
+import { PlanThumbnail } from './PlanThumbnail';
 
 interface AdminViewProps {
   adminEmail: string;
   usersCount: number;
-  rate: number;
-  autoProfitEnabled: boolean;
+  activePlansCount: number;
   totalUserBalances: number;
   totalActivePrincipal: number;
   totalProfitPaid: number;
@@ -31,8 +36,7 @@ interface AdminViewProps {
   requests: InvestRequest[];
   helpMessages: HelpMessage[];
   profits: ProfitRecord[];
-  onSaveRate: (newRate: number) => Promise<string | null>;
-  onToggleAutoProfit: (enabled: boolean) => Promise<void>;
+  userPlans: PurchasedPlan[];
   onAddAdminAccount: (
     method: PaymentMethod,
     accountName: string,
@@ -49,8 +53,7 @@ type AdminFilter = 'Pending' | 'all' | 'Approved' | 'Rejected';
 export function AdminView({
   adminEmail,
   usersCount,
-  rate,
-  autoProfitEnabled,
+  activePlansCount,
   totalUserBalances,
   totalActivePrincipal,
   totalProfitPaid,
@@ -58,18 +61,13 @@ export function AdminView({
   requests,
   helpMessages,
   profits,
-  onSaveRate,
-  onToggleAutoProfit,
+  userPlans,
   onAddAdminAccount,
   onRemoveAdminAccount,
   onApproveRequest,
   onRejectRequest,
   onResetAll,
 }: AdminViewProps) {
-  const [rateInput, setRateInput] = useState(String(rate));
-  const [rateError, setRateError] = useState<string | null>(null);
-  const [rateBusy, setRateBusy] = useState(false);
-
   const [newAccMethod, setNewAccMethod] = useState<PaymentMethod>('JazzCash');
   const [newAccName, setNewAccName] = useState('');
   const [newAccNumber, setNewAccNumber] = useState('');
@@ -78,10 +76,7 @@ export function AdminView({
 
   const [filter, setFilter] = useState<AdminFilter>('Pending');
   const [confirmReset, setConfirmReset] = useState(false);
-
-  useEffect(() => {
-    setRateInput(String(rate));
-  }, [rate]);
+  const [proofRequest, setProofRequest] = useState<InvestRequest | null>(null);
 
   const counts = useMemo(() => {
     let pending = 0;
@@ -100,19 +95,6 @@ export function AdminView({
     if (filter === 'all') return ordered;
     return ordered.filter((r) => r.status === filter);
   }, [requests, filter]);
-
-  const handleRateSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setRateBusy(true);
-    const numeric = Number(rateInput);
-    const err = await onSaveRate(numeric);
-    setRateBusy(false);
-    if (err) {
-      setRateError(err);
-      return;
-    }
-    setRateError(null);
-  };
 
   const handleAddAccountSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -155,10 +137,10 @@ export function AdminView({
 
   return (
     <div className="space-y-8">
-      {/* Super Admin Header & Daily Rate */}
+      {/* Super Admin Header & Summary Metrics */}
       <section
         aria-label="Super Admin Controls"
-        className="rounded-xl border border-slate-200 bg-white"
+        className="overflow-hidden rounded-xl border border-slate-200 bg-white"
       >
         <div className="flex flex-col gap-4 border-b border-slate-200 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -170,25 +152,9 @@ export function AdminView({
               <strong className="font-mono font-medium text-slate-700">
                 {adminEmail}
               </strong>{' '}
-              · Users:{' '}
-              <strong className="font-mono font-semibold text-slate-900 tabular-nums">
-                {usersCount}
-              </strong>{' '}
-              · Balances:{' '}
-              <strong className="font-mono font-semibold text-[#087C52] tabular-nums">
-                {formatCurrency(totalUserBalances)}
-              </strong>{' '}
-              · Active Principal:{' '}
-              <strong className="font-mono font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(totalActivePrincipal)}
-              </strong>{' '}
-              · Profit Paid:{' '}
-              <strong className="font-mono font-semibold text-[#087C52] tabular-nums">
-                +{formatCurrency(totalProfitPaid)}
-              </strong>{' '}
-              · Rate:{' '}
-              <strong className="font-mono font-semibold text-[#126BBA] tabular-nums">
-                {rate}%
+              · Plan Limits:{' '}
+              <strong className="font-mono font-medium text-[#126BBA]">
+                Rs. 100 – Rs. 5,000 · {PLAN_DURATION_DAYS} Days · Min 8%/day
               </strong>
             </p>
           </div>
@@ -227,65 +193,112 @@ export function AdminView({
           </div>
         </div>
 
-        <form
-          onSubmit={handleRateSubmit}
-          className="flex flex-col gap-4 px-6 py-5 sm:flex-row sm:items-end sm:justify-between"
-        >
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-            <div className="w-full sm:w-56">
-              <label
-                htmlFor="admin-rate"
-                className="block text-xs font-medium text-slate-700"
-              >
-                Daily profit percentage (%)
-              </label>
-              <input
-                id="admin-rate"
-                type="number"
-                step="0.1"
-                min={0}
-                max={100}
-                value={rateInput}
-                onChange={(e) => {
-                  setRateInput(e.target.value);
-                  if (rateError) setRateError(null);
-                }}
-                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-[#126BBA] focus:outline-none focus:ring-2 focus:ring-sky-700/20 tabular-nums"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={rateBusy}
-              className="inline-flex items-center justify-center rounded-lg bg-[#126BBA] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0F5A9E] disabled:opacity-60 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap shrink-0"
-            >
-              {rateBusy ? 'Saving...' : 'Save Percentage'}
-            </button>
-          </div>
-
-          <div className="flex flex-col gap-1.5 sm:items-end">
-            <button
-              type="button"
-              onClick={() => onToggleAutoProfit(!autoProfitEnabled)}
-              className={`inline-flex items-center justify-center rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 whitespace-nowrap ${
-                autoProfitEnabled
-                  ? 'border-emerald-200 bg-emerald-50 text-[#087C52] hover:bg-emerald-100'
-                  : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              Auto Daily Profit: {autoProfitEnabled ? 'Active (Every 24h)' : 'Paused'}
-            </button>
-            <p className="text-[11px] text-slate-500">
-              Changing percentage automatically applies to future daily profit credits.
+        <div className="grid grid-cols-2 divide-y divide-slate-200 sm:grid-cols-3 sm:divide-y-0 sm:divide-x lg:grid-cols-5">
+          <div className="px-5 py-4">
+            <p className="text-xs font-medium text-slate-500">Users</p>
+            <p className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+              {usersCount}
             </p>
           </div>
-
-          {rateError && (
-            <p role="alert" className="text-xs font-medium text-[#DC2626]">
-              {rateError}
+          <div className="px-5 py-4">
+            <p className="text-xs font-medium text-slate-500">Active Plans</p>
+            <p className="mt-1 font-mono text-xl font-semibold text-[#126BBA] tabular-nums">
+              {activePlansCount}
             </p>
-          )}
-        </form>
+          </div>
+          <div className="px-5 py-4">
+            <p className="text-xs font-medium text-slate-500">Active Plan Volume</p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#0F294A] tabular-nums">
+              {formatCurrency(totalActivePrincipal)}
+            </p>
+          </div>
+          <div className="px-5 py-4">
+            <p className="text-xs font-medium text-slate-500">Balances</p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#087C52] tabular-nums">
+              {formatCurrency(totalUserBalances)}
+            </p>
+          </div>
+          <div className="px-5 py-4">
+            <p className="text-xs font-medium text-slate-500">Profit Paid</p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#087C52] tabular-nums">
+              +{formatCurrency(totalProfitPaid)}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Locked 90-Day Investment Plans Catalog */}
+      <section
+        aria-label="90-Day Investment Plans"
+        className="rounded-xl border border-slate-200 bg-white"
+      >
+        <div className="flex flex-col gap-1 border-b border-slate-200 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="font-display text-base font-semibold text-slate-900">
+              90-Day Investment Plans (Locked)
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              The editable percentage system has been replaced with these fixed
+              line-wise plans (Rs. 100 – Rs. 5,000, {PLAN_DURATION_DAYS}-day limit,
+              minimum 8% daily profit). Enforced by Firestore security rules.
+            </p>
+          </div>
+          <span className="font-mono text-xs font-medium text-[#087C52] whitespace-nowrap">
+            Auto Payout Every 24h
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-[#F4F7FB] text-xs font-medium text-slate-600">
+                <th className="py-2.5 pl-6 pr-4 font-medium">#</th>
+                <th className="px-4 py-2.5 font-medium">Plan</th>
+                <th className="px-4 py-2.5 font-medium">Price</th>
+                <th className="px-4 py-2.5 font-medium">Daily Rate</th>
+                <th className="px-4 py-2.5 font-medium">Daily Profit</th>
+                <th className="px-4 py-2.5 font-medium">Duration</th>
+                <th className="py-2.5 pl-4 pr-6 text-right font-medium">
+                  90-Day Return
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {INVESTMENT_PLANS.map((plan) => (
+                <tr key={plan.id} className="group h-14 hover:bg-slate-50/80">
+                  <td className="py-2 pl-6 pr-4 font-mono text-xs text-slate-500 tabular-nums">
+                    {plan.order}
+                  </td>
+                  <td className="px-4 py-2 text-sm font-medium text-slate-900 whitespace-nowrap">
+                    <div className="flex items-center gap-3">
+                      <PlanThumbnail
+                        planId={plan.id}
+                        planName={plan.name}
+                        className="h-9 w-12 rounded-md"
+                      />
+                      <span>{plan.name}</span>
+                    </div>
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                    {formatCurrency(plan.amount)}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs font-medium text-[#126BBA] tabular-nums whitespace-nowrap">
+                    {plan.dailyRate}%
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs font-semibold text-[#087C52] tabular-nums whitespace-nowrap">
+                    +{formatCurrency(plan.dailyProfit)}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                    {plan.durationDays} Days
+                  </td>
+                  <td className="py-2 pl-4 pr-6 text-right font-mono text-xs font-semibold text-[#0F294A] tabular-nums whitespace-nowrap">
+                    {formatCurrency(plan.totalReturn)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       {/* Cloud Database & Admin Security Status */}
@@ -300,9 +313,10 @@ export function AdminView({
               Cloud Database & Admin Security
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              All user accounts, balances, deposit approvals, profits, and chat
-              histories are permanently stored in Cloud Firestore and secured by
-              verified Google Admin authentication (<span className="font-mono text-slate-700">{adminEmail}</span>).
+              All user accounts, balances, purchased plans, deposit approvals,
+              profits, and chat histories are permanently stored in Cloud
+              Firestore and secured by verified Admin authentication (
+              <span className="font-mono text-slate-700">{adminEmail}</span>).
             </p>
           </div>
         </div>
@@ -553,7 +567,17 @@ export function AdminView({
                       </div>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-700">
-                      {req.info || '—'}
+                      <div>{req.info || '—'}</div>
+                      {req.hasProof && (
+                        <button
+                          type="button"
+                          onClick={() => setProofRequest(req)}
+                          className="mt-1 inline-flex items-center gap-1 font-sans text-[11px] font-semibold text-[#126BBA] hover:underline"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+                          View Screenshot
+                        </button>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-500 whitespace-nowrap tabular-nums">
                       {formatTimestamp(req.createdAt)}
@@ -596,6 +620,80 @@ export function AdminView({
         )}
       </section>
 
+      {/* All Purchased 90-Day Plans */}
+      <section
+        aria-label="All Purchased Plans"
+        className="rounded-xl border border-slate-200 bg-white p-6"
+      >
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <h3 className="font-display text-base font-semibold text-slate-900">
+            All Purchased Plans ({userPlans.length})
+          </h3>
+          <span className="font-mono text-xs font-medium text-[#126BBA] tabular-nums">
+            Active: {activePlansCount} · Volume: {formatCurrency(totalActivePrincipal)}
+          </span>
+        </div>
+        {userPlans.length === 0 ? (
+          <p className="mt-2 text-xs text-slate-500">
+            No member has purchased a 90-day plan yet. Once a deposit is approved,
+            users can purchase any plan from Rs. 100 to Rs. 5,000.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-[#F4F7FB] text-xs font-medium text-slate-600">
+                  <th className="py-2.5 pr-4 font-medium">User</th>
+                  <th className="px-4 py-2.5 font-medium">Plan</th>
+                  <th className="px-4 py-2.5 font-medium">Price</th>
+                  <th className="px-4 py-2.5 font-medium">Daily Profit</th>
+                  <th className="px-4 py-2.5 font-medium">Progress</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="py-2.5 pl-4 text-right font-medium">Earned</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {userPlans.slice(0, 50).map((pl) => (
+                  <tr key={pl.id} className="h-11 hover:bg-slate-50/80">
+                    <td className="py-2 pr-4 font-medium text-slate-900">
+                      {pl.userName}
+                    </td>
+                    <td className="px-4 py-2 text-xs font-medium text-slate-800 whitespace-nowrap">
+                      {pl.planName}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                      {formatCurrency(pl.amount)}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs text-[#126BBA] tabular-nums whitespace-nowrap">
+                      +{formatCurrency(pl.dailyProfit)} ({pl.dailyRate}%)
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                      {pl.daysCredited} / {pl.durationDays}
+                    </td>
+                    <td className="px-4 py-2 whitespace-nowrap">
+                      {pl.status === 'Active' ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#126BBA]">
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                          Active
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#16A34A]">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          Completed
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 pl-4 text-right font-mono text-xs font-semibold text-[#087C52] tabular-nums whitespace-nowrap">
+                      +{formatCurrency(pl.totalEarned)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Recent Automatic Daily Profit Payouts */}
       <section
         aria-label="Automatic Daily Profit Payouts"
@@ -611,18 +709,20 @@ export function AdminView({
         </div>
         {profits.length === 0 ? (
           <p className="mt-2 text-xs text-slate-500">
-            No automatic daily profits credited yet. Approved deposits (Rs. 100 – Rs. 5,000) receive {rate}% every 24 hours automatically.
+            No automatic daily profits credited yet. Active 90-day plans receive
+            minimum 8% daily profit every 24 hours automatically.
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-2 pr-4 font-medium">User</th>
-                  <th className="px-4 py-2 font-medium">Principal</th>
-                  <th className="px-4 py-2 font-medium">Rate</th>
-                  <th className="px-4 py-2 font-medium">Credited On</th>
-                  <th className="py-2 pl-4 text-right font-medium">Amount</th>
+                <tr className="border-b border-slate-200 bg-[#F4F7FB] text-xs font-medium text-slate-600">
+                  <th className="py-2.5 pr-4 font-medium">User</th>
+                  <th className="px-4 py-2.5 font-medium">Plan</th>
+                  <th className="px-4 py-2.5 font-medium">Amount</th>
+                  <th className="px-4 py-2.5 font-medium">Rate</th>
+                  <th className="px-4 py-2.5 font-medium">Credited On</th>
+                  <th className="py-2.5 pl-4 text-right font-medium">Profit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -634,6 +734,9 @@ export function AdminView({
                     <tr key={p.id} className="h-10 hover:bg-slate-50/80">
                       <td className="py-2 pr-4 font-medium text-slate-900">
                         {p.userName}
+                      </td>
+                      <td className="px-4 py-2 text-xs font-medium text-slate-800 whitespace-nowrap">
+                        {p.planName || 'Plan'}
                       </td>
                       <td className="px-4 py-2 font-mono text-xs text-slate-700 tabular-nums">
                         {formatCurrency(p.principal)}
@@ -694,6 +797,11 @@ export function AdminView({
           </ul>
         )}
       </section>
+
+      <PaymentProofModal
+        request={proofRequest}
+        onClose={() => setProofRequest(null)}
+      />
     </div>
   );
 }

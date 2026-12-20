@@ -21,6 +21,30 @@
   }
 }
 
+.auth-backdrop {
+  background-color: #0b2240;
+  background-image:
+    radial-gradient(ellipse 75% 60% at 15% 15%, rgba(18, 107, 186, 0.48), transparent 65%),
+    radial-gradient(ellipse 65% 55% at 88% 85%, rgba(8, 124, 82, 0.36), transparent 65%),
+    radial-gradient(ellipse 50% 45% at 80% 10%, rgba(14, 165, 233, 0.16), transparent 60%),
+    linear-gradient(145deg, #091a31 0%, #0f2d52 48%, #0a3438 100%);
+}
+
+.auth-grid-overlay {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.app-canvas-bg {
+  background-color: #f1f5fa;
+  background-image:
+    radial-gradient(ellipse 65% 40% at 92% 0%, rgba(18, 107, 186, 0.08), transparent 65%),
+    radial-gradient(ellipse 55% 35% at 12% 100%, rgba(8, 124, 82, 0.06), transparent 65%),
+    linear-gradient(180deg, #f3f7fc 0%, #eef3f8 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

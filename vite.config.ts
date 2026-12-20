@@ -24,7 +24,7 @@ export default defineConfig(() => {
           name: 'Invest Pro',
           short_name: 'Invest Pro',
           description:
-            'Invest Pro platform with balance ledger, deposits and withdrawals, daily profit credits, live admin chat, and super admin controls.',
+            'Invest Pro Platform — Aap aayein, deposit karein aur earning karein! Choose your plan from Rs. 100 to Rs. 5,000 and enjoy automatic daily profits.',
           theme_color: '#0F294A',
           background_color: '#F8FAFC',
           display: 'standalone',

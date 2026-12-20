@@ -133,9 +133,7 @@ function cleanEnvSecret(raw: string | undefined): string {
 }
 
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_EMAIL = (
-  cleanEnvSecret(process.env.ADMIN_EMAIL) || 'earningplatformservice@gmail.com'
-).toLowerCase();
+const ADMIN_EMAIL = 'earningplatformservice@gmail.com';
 const ENV_ADMIN_PASSWORD = cleanEnvSecret(process.env.ADMIN_PASSWORD);
 const SESSION_SECRET = process.env.SESSION_SECRET
   ? Buffer.from(process.env.SESSION_SECRET, 'utf8')

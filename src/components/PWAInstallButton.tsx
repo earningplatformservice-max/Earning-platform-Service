@@ -13,7 +13,7 @@ import {
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'header' | 'sidebar' | 'compact' | 'banner' | 'admin';
+  variant?: 'header' | 'sidebar' | 'compact' | 'banner' | 'admin' | 'menu';
   label?: string;
 }
 
@@ -86,6 +86,20 @@ export function PWAInstallButton({
   })();
 
   const renderTrigger = () => {
+    if (variant === 'menu') {
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={handleInstallClick}
+          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-700 cursor-pointer"
+        >
+          <Download className="h-4 w-4 shrink-0 text-[#126BBA]" />
+          <span>{buttonText}</span>
+        </button>
+      );
+    }
+
     if (variant === 'compact') {
       return (
         <button

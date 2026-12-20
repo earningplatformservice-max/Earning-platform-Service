@@ -21,7 +21,11 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 10) ||
+        request.auth.token.firebase.sign_in_provider == 'facebook.com'
+      );
     }
 
     function isOwner(userId) {
@@ -37,11 +41,10 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'h82001999@gmail.com' ||
-        request.auth.token.email == 'earningplatformservice@gmail.com'
-      );
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'earningplatformservice@gmail.com';
     }
 
     // --- Validation Blueprints ---
@@ -66,28 +69,75 @@ service cloud.firestore {
 
     function isValidUser(data, userId) {
       return data.keys().hasAll([
-          'uid', 'fullName', 'provider', 'email', 'inviteCode',
+          'uid', 'fullName', 'provider', 'inviteCode',
           'balance', 'investedPrincipal', 'totalProfitEarned',
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'fullName', 'provider', 'email', 'inviteCode', 'invitedBy',
+          'uid', 'fullName', 'avatarId', 'provider', 'email', 'phone', 'inviteCode', 'invitedBy',
           'balance', 'investedPrincipal', 'totalProfitEarned', 'lastProfitAt',
-          'createdAt', 'updatedAt'
+          'lastPlanId', 'lastProfitPlanId', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
-        data.provider == 'google' &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('avatarId' in data) || data.avatarId in ['cartoon-1', 'cartoon-2', 'cartoon-3', 'cartoon-4', 'cartoon-5', 'cartoon-6']) &&
+        data.provider in ['google', 'email', 'phone', 'facebook'] &&
+        (!('email' in data) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 160)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20 && data.phone.matches('^\\+?[0-9]{10,18}$'))) &&
         isValidInviteCodeStr(data.inviteCode) &&
         (!('invitedBy' in data) || isValidInviteCodeStr(data.invitedBy)) &&
         data.balance is number && data.balance >= 0 &&
         data.investedPrincipal is number && data.investedPrincipal >= 0 &&
         data.totalProfitEarned is number && data.totalProfitEarned >= 0 &&
         (!('lastProfitAt' in data) || data.lastProfitAt is timestamp) &&
+        (!('lastPlanId' in data) || isValidId(data.lastPlanId)) &&
+        (!('lastProfitPlanId' in data) || isValidId(data.lastProfitPlanId)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isAllowedPlan(planId, amount, dailyRate, durationDays) {
+      return durationDays == 90 && dailyRate >= 8 && (
+        (planId == 'plan-100' && amount == 100 && dailyRate == 8) ||
+        (planId == 'plan-250' && amount == 250 && dailyRate == 8) ||
+        (planId == 'plan-500' && amount == 500 && dailyRate == 8.5) ||
+        (planId == 'plan-1000' && amount == 1000 && dailyRate == 9) ||
+        (planId == 'plan-2000' && amount == 2000 && dailyRate == 9.5) ||
+        (planId == 'plan-3000' && amount == 3000 && dailyRate == 10) ||
+        (planId == 'plan-4000' && amount == 4000 && dailyRate == 10.5) ||
+        (planId == 'plan-5000' && amount == 5000 && dailyRate == 11)
+      );
+    }
+
+    function isValidUserPlan(data, userPlanId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'planId', 'planName',
+          'amount', 'dailyRate', 'dailyProfit', 'durationDays',
+          'daysCredited', 'totalEarned', 'status', 'purchasedAt', 'lastProfitAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'planId', 'planName',
+          'amount', 'dailyRate', 'dailyProfit', 'durationDays',
+          'daysCredited', 'totalEarned', 'status', 'purchasedAt', 'lastProfitAt'
+        ]) &&
+        data.id == userPlanId &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.planId is string &&
+        data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80 &&
+        data.amount is number && data.amount >= 100 && data.amount <= 5000 &&
+        data.dailyRate is number && data.dailyRate >= 8 && data.dailyRate <= 11 &&
+        data.dailyProfit is number && data.dailyProfit > 0 &&
+        data.durationDays is int && data.durationDays == 90 &&
+        isAllowedPlan(data.planId, data.amount, data.dailyRate, data.durationDays) &&
+        math.abs(data.dailyProfit - ((data.amount * data.dailyRate) / 100.0)) < 0.02 &&
+        data.daysCredited is int && data.daysCredited >= 0 && data.daysCredited <= 90 &&
+        data.totalEarned is number && data.totalEarned >= 0 &&
+        data.status in ['Active', 'Completed'] &&
+        data.purchasedAt is timestamp &&
+        data.lastProfitAt is timestamp;
     }
 
     function isValidInviteCodeEntry(data, code) {
@@ -119,7 +169,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'userId', 'userName', 'userContact', 'type', 'amount',
-          'method', 'accountName', 'accountNumber', 'info', 'status',
+          'method', 'accountName', 'accountNumber', 'info', 'hasProof', 'status',
           'createdAt', 'updatedAt', 'processedAt'
         ]) &&
         data.id == requestId &&
@@ -133,19 +183,34 @@ service cloud.firestore {
         data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 120 &&
         data.accountNumber is string && data.accountNumber.size() >= 10 && data.accountNumber.size() <= 30 &&
         data.info is string && data.info.size() <= 200 &&
+        (!('hasProof' in data) || data.hasProof is bool) &&
         data.status in ['Pending', 'Approved', 'Rejected'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         (!('processedAt' in data) || data.processedAt is timestamp);
     }
 
+    function isValidDepositProof(data, requestId) {
+      return data.keys().hasAll(['requestId', 'userId', 'imageData', 'createdAt']) &&
+        data.keys().hasOnly(['requestId', 'userId', 'imageData', 'createdAt']) &&
+        data.requestId == requestId &&
+        isValidId(data.requestId) &&
+        isValidId(data.userId) &&
+        data.imageData is string &&
+        data.imageData.size() >= 100 &&
+        data.imageData.size() <= 350000 &&
+        data.imageData.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'] &&
+        data.createdAt is timestamp;
+    }
+
     function isValidProfitRecord(data, profitId) {
       return data.keys().hasAll(['id', 'userId', 'userName', 'principal', 'rate', 'amount', 'creditedAt']) &&
-        data.keys().hasOnly(['id', 'userId', 'userName', 'principal', 'rate', 'amount', 'creditedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'planName', 'principal', 'rate', 'amount', 'creditedAt']) &&
         data.id == profitId &&
         isValidId(data.id) &&
         isValidId(data.userId) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        (!('planName' in data) || (data.planName is string && data.planName.size() <= 80)) &&
         data.principal is number && data.principal > 0 &&
         data.rate is number && data.rate >= 0 && data.rate <= 100 &&
         data.amount is number && data.amount > 0 &&
@@ -187,15 +252,6 @@ service cloud.firestore {
         data.senderRole in ['admin', 'user'] &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidAdminUser(data, adminId) {
-      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
-        data.uid == adminId &&
-        isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.createdAt is timestamp;
     }
 
@@ -266,7 +322,20 @@ service cloud.firestore {
         isValidId(userId) &&
         isValidUser(incoming(), userId) &&
         incoming().uid == request.auth.uid &&
-        incoming().email == request.auth.token.email &&
+        (
+          (incoming().provider == 'phone' &&
+            request.auth.token.phone_number is string &&
+            ('phone' in incoming()) &&
+            incoming().phone == request.auth.token.phone_number) ||
+          (incoming().provider in ['google', 'email'] &&
+            request.auth.token.email is string &&
+            ('email' in incoming()) &&
+            incoming().email.lower() == request.auth.token.email.lower()) ||
+          (incoming().provider == 'facebook' &&
+            (!('email' in incoming()) ||
+              (request.auth.token.email is string &&
+               incoming().email.lower() == request.auth.token.email.lower())))
+        ) &&
         incoming().balance == 0 &&
         incoming().investedPrincipal == 0 &&
         incoming().totalProfitEarned == 0 &&
@@ -276,37 +345,45 @@ service cloud.firestore {
         (!('invitedBy' in incoming()) || exists(/databases/$(database)/documents/inviteCodes/$(incoming().invitedBy)));
       allow update: if isVerifiedUser() && isValidId(userId) && isValidUser(incoming(), userId) &&
         incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
+        ((!('email' in existing()) && !('email' in incoming())) ||
+          (('email' in existing()) && ('email' in incoming()) && incoming().email == existing().email)) &&
+        ((!('phone' in existing()) && !('phone' in incoming())) ||
+          (('phone' in existing()) && ('phone' in incoming()) && incoming().phone == existing().phone)) &&
         incoming().provider == existing().provider &&
         incoming().inviteCode == existing().inviteCode &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           // Tier 1: Admin updates balances, principal, profit timestamps (approve deposit/withdraw, profit payout, reset)
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'investedPrincipal', 'totalProfitEarned', 'lastProfitAt', 'updatedAt'])) ||
-          // Tier 2a: User updates display name only
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'investedPrincipal', 'totalProfitEarned', 'lastProfitAt', 'lastProfitPlanId', 'updatedAt'])) ||
+          // Tier 2a: User updates display name and/or cartoon avatar only
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])) ||
-          // Tier 2b: User claims overdue 24h auto-profit bounded strictly by platform settings and server clock
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'avatarId', 'updatedAt'])) ||
+          // Tier 2b: User purchases an allowed 90-day plan atomically from available balance
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalProfitEarned', 'lastProfitAt', 'updatedAt']) &&
-            existing().investedPrincipal > 0 &&
-            ('lastProfitAt' in existing()) &&
-            existing().lastProfitAt is timestamp &&
-            request.time >= existing().lastProfitAt + duration.value(24, 'h') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lastPlanId', 'updatedAt']) &&
+            ('lastPlanId' in incoming()) &&
+            isValidId(incoming().lastPlanId) &&
+            incoming().balance >= 0 &&
+            incoming().balance < existing().balance &&
+            getAfter(/databases/$(database)/documents/userPlans/$(incoming().lastPlanId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/userPlans/$(incoming().lastPlanId)).data.purchasedAt == request.time &&
+            math.abs(getAfter(/databases/$(database)/documents/userPlans/$(incoming().lastPlanId)).data.amount - (existing().balance - incoming().balance)) < 0.02) ||
+          // Tier 2c: User claims overdue 24h auto-profit from an active 90-day plan atomically
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalProfitEarned', 'lastProfitAt', 'lastProfitPlanId', 'updatedAt']) &&
+            ('lastProfitPlanId' in incoming()) &&
+            isValidId(incoming().lastProfitPlanId) &&
             incoming().lastProfitAt == request.time &&
-            incoming().investedPrincipal == existing().investedPrincipal &&
-            get(/databases/$(database)/documents/settings/platform).data.autoProfitEnabled == true &&
-            get(/databases/$(database)/documents/settings/platform).data.rate > 0 &&
+            get(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.userId == request.auth.uid &&
+            get(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.status == 'Active' &&
+            get(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.daysCredited < 90 &&
+            getAfter(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.lastProfitAt == request.time &&
             incoming().balance > existing().balance &&
-            incoming().balance <= existing().balance + (
-              ((existing().investedPrincipal <= existing().balance ? existing().investedPrincipal : existing().balance) *
-                get(/databases/$(database)/documents/settings/platform).data.rate) / 100.0
-            ) * (
-              ((request.time.toMillis() - existing().lastProfitAt.toMillis()) / 86400000) > 365
-                ? 365
-                : ((request.time.toMillis() - existing().lastProfitAt.toMillis()) / 86400000)
-            ) + 0.05 &&
+            math.abs((incoming().balance - existing().balance) - (
+              getAfter(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.totalEarned -
+              get(/databases/$(database)/documents/userPlans/$(incoming().lastProfitPlanId)).data.totalEarned
+            )) < 0.05 &&
             math.abs((incoming().totalProfitEarned - existing().totalProfitEarned) - (incoming().balance - existing().balance)) < 0.05)
         );
       allow delete: if false;
@@ -325,7 +402,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
-          (incoming().type == 'Deposit' && incoming().amount >= 100 && incoming().amount <= 5000) ||
+          (incoming().type == 'Deposit' && incoming().amount in [100, 250, 500, 1000, 2000, 3000, 4000, 5000]) ||
           (incoming().type == 'Withdrawal' && incoming().amount > 0 &&
             incoming().amount <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance)
         );
@@ -344,6 +421,22 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(requestId);
     }
 
+    // Payment screenshot proof for deposit requests (strictly owner/admin get-only, never listable)
+    match /depositProofs/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidDepositProof(incoming(), requestId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.userId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.type == 'Deposit' &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.hasProof == true;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
     // Daily profit credit ledger
     match /profits/{profitId} {
       allow get: if isValidId(profitId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
@@ -358,6 +451,57 @@ service cloud.firestore {
         );
       allow update: if false;
       allow delete: if isAdmin() && isValidId(profitId);
+    }
+
+    // Purchased 90-day investment plans (Rs. 100 to Rs. 5,000, min 8% daily profit)
+    match /userPlans/{userPlanId} {
+      allow get: if isValidId(userPlanId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(userPlanId) &&
+        isValidUserPlan(incoming(), userPlanId) &&
+        incoming().status == 'Active' &&
+        incoming().daysCredited == 0 &&
+        incoming().totalEarned == 0 &&
+        incoming().purchasedAt == request.time &&
+        incoming().lastProfitAt == request.time && (
+          (isAdmin() &&
+            exists(/databases/$(database)/documents/users/$(incoming().userId))) ||
+          (incoming().userId == request.auth.uid &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance >= incoming().amount &&
+            math.abs(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance -
+              (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance - incoming().amount)) < 0.02 &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastPlanId == userPlanId)
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(userPlanId) &&
+        isValidUserPlan(incoming(), userPlanId) &&
+        existing().status == 'Active' &&
+        existing().daysCredited < 90 &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().userName == existing().userName &&
+        incoming().planId == existing().planId &&
+        incoming().planName == existing().planName &&
+        incoming().amount == existing().amount &&
+        incoming().dailyRate == existing().dailyRate &&
+        incoming().dailyProfit == existing().dailyProfit &&
+        incoming().durationDays == existing().durationDays &&
+        incoming().purchasedAt == existing().purchasedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['daysCredited', 'totalEarned', 'lastProfitAt', 'status']) &&
+        incoming().lastProfitAt == request.time &&
+        request.time >= existing().lastProfitAt + duration.value(24, 'h') &&
+        incoming().daysCredited > existing().daysCredited &&
+        incoming().daysCredited <= 90 &&
+        (incoming().daysCredited - existing().daysCredited) <= ((request.time.toMillis() - existing().lastProfitAt.toMillis()) / 86400000) &&
+        math.abs((incoming().totalEarned - existing().totalEarned) - (existing().dailyProfit * (incoming().daysCredited - existing().daysCredited))) < 0.05 &&
+        incoming().status == (incoming().daysCredited >= 90 ? 'Completed' : 'Active') && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastProfitAt == request.time &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastProfitPlanId == userPlanId)
+        );
+      allow delete: if isAdmin() && isValidId(userPlanId);
     }
 
     // Help Center requests
@@ -412,15 +556,11 @@ service cloud.firestore {
       }
     }
 
-    // Explicit Admins collection
+    // Explicit Admins collection (locked read-only; admin access is enforced strictly by single verified email)
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow get: if isAdmin();
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) && incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email']) &&
-        incoming().createdAt == existing().createdAt;
-      allow delete: if isAdmin() && isValidId(adminId);
+      allow create, update, delete: if false;
     }
   }
 }

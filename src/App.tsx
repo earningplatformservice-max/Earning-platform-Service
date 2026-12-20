@@ -4,40 +4,45 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { AdminView } from './components/AdminView';
 import { AuthGate } from './components/AuthGate';
-import { CalculatorView } from './components/CalculatorView';
+import { BottomNav } from './components/BottomNav';
 import { DashboardView } from './components/DashboardView';
 import { GoogleDriveView } from './components/GoogleDriveView';
 import { HelpCenterView } from './components/HelpCenterView';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { PlansView } from './components/PlansView';
+import { ProfileView } from './components/ProfileView';
 import { ShareView } from './components/ShareView';
 import { Sidebar } from './components/Sidebar';
 import { SupportChatView } from './components/SupportChatView';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import { TopBar } from './components/TopBar';
 import { TransfersView } from './components/TransfersView';
+import { WalletView } from './components/WalletView';
 import { auth } from './lib/firebase';
 import {
   addAdminAccountFirestore,
   approveRequestFirestore,
   fetchWorkspaceData,
+  isPasswordOnlyUnverifiedUser,
+  purchasePlanFirestore,
   rejectRequestFirestore,
   removeAdminAccountFirestore,
   resetLedgerFirestore,
-  saveRateFirestore,
   submitDepositFirestore,
   submitHelpFirestore,
   submitWithdrawalFirestore,
   syncFirebaseUserAccount,
-  toggleAutoProfitFirestore,
+  updateUserProfileFirestore,
 } from './lib/firestoreService';
 import { clearDriveAccessToken } from './lib/googleDriveAuth';
 import { UserAccount } from './types/auth';
 import {
   AdminOverviewData,
   DEFAULT_INVEST_DATA,
+  INVESTMENT_PLANS,
   InvestProData,
   NavSection,
   PaymentMethod,
@@ -45,13 +50,20 @@ import {
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
+  const [unverifiedUser, setUnverifiedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [data, setData] = useState<InvestProData>(DEFAULT_INVEST_DATA);
   const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(
     null
   );
   const [loadingData, setLoadingData] = useState(false);
-  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<NavSection>('plans');
+  const [depositPlanId, setDepositPlanId] = useState<string | undefined>(
+    undefined
+  );
+  const [transferMode, setTransferMode] = useState<'deposit' | 'withdraw'>(
+    'deposit'
+  );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -91,6 +103,7 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!active) return;
       if (!firebaseUser) {
+        setUnverifiedUser(null);
         setCurrentUser(null);
         setData(DEFAULT_INVEST_DATA);
         setAdminOverview(null);
@@ -98,6 +111,14 @@ export default function App() {
         return;
       }
 
+      if (isPasswordOnlyUnverifiedUser(firebaseUser)) {
+        setUnverifiedUser(firebaseUser);
+        setCurrentUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      setUnverifiedUser(null);
       try {
         const refParam =
           typeof window !== 'undefined'
@@ -107,10 +128,12 @@ export default function App() {
                 .toUpperCase()
             : undefined;
         const account = await syncFirebaseUserAccount(firebaseUser, refParam);
-        if (!active) return;
+        if (!active || auth.currentUser?.uid !== firebaseUser.uid) return;
         setCurrentUser(account);
         setActiveSection((prev) =>
-          account.role === 'admin' && prev === 'dashboard' ? 'admin' : prev
+          account.role === 'admin' && (prev === 'plans' || prev === 'dashboard')
+            ? 'admin'
+            : prev
         );
         setAuthReady(true);
       } catch (err) {
@@ -138,12 +161,46 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     (user: UserAccount) => {
+      setUnverifiedUser(null);
       setCurrentUser(user);
-      setActiveSection(user.role === 'admin' ? 'admin' : 'dashboard');
+      setActiveSection(user.role === 'admin' ? 'admin' : 'plans');
       showToast('success', `Welcome, ${user.fullName}.`);
     },
     [showToast]
   );
+
+  const handleVerifiedRefresh = useCallback(async (): Promise<string | null> => {
+    const user = auth.currentUser;
+    if (!user) {
+      setUnverifiedUser(null);
+      return 'Please sign in again.';
+    }
+    try {
+      await user.reload();
+      await user.getIdToken(true);
+      const refreshed = auth.currentUser;
+      if (!refreshed || !refreshed.emailVerified) {
+        return 'Your email is not verified yet. Please click the verification link in your inbox (or spam folder) and try again.';
+      }
+      const refParam =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search)
+              .get('ref')
+              ?.trim()
+              .toUpperCase()
+          : undefined;
+      const account = await syncFirebaseUserAccount(refreshed, refParam);
+      setUnverifiedUser(null);
+      setCurrentUser(account);
+      setActiveSection(account.role === 'admin' ? 'admin' : 'plans');
+      showToast('success', `Email verified! Welcome, ${account.fullName}.`);
+      return null;
+    } catch (err) {
+      return err instanceof Error
+        ? err.message
+        : 'Could not confirm email verification.';
+    }
+  }, [showToast]);
 
   const handleSignOut = useCallback(async () => {
     clearDriveAccessToken();
@@ -152,13 +209,50 @@ export default function App() {
     } catch {
       // Ignore transient sign-out issues
     }
+    setUnverifiedUser(null);
     setCurrentUser(null);
     setData(DEFAULT_INVEST_DATA);
     setAdminOverview(null);
-    setActiveSection('dashboard');
+    setActiveSection('plans');
     setMobileOpen(false);
     setToast(null);
   }, []);
+
+  const handleUpdateProfile = useCallback(
+    async (payload: {
+      fullName?: string;
+      avatarId?: string;
+    }): Promise<string | null> => {
+      if (!currentUser) return 'Please sign in first.';
+      try {
+        await updateUserProfileFirestore(currentUser.id, payload);
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            ...(payload.fullName !== undefined
+              ? { fullName: payload.fullName.trim() }
+              : {}),
+            ...(payload.avatarId !== undefined
+              ? { avatarId: payload.avatarId }
+              : {}),
+          };
+        });
+        showToast(
+          'success',
+          payload.avatarId
+            ? 'Profile cartoon updated.'
+            : 'Profile name updated.'
+        );
+        return null;
+      } catch (err) {
+        return err instanceof Error
+          ? err.message
+          : 'Could not update profile.';
+      }
+    },
+    [currentUser, showToast]
+  );
 
   const pendingRequests = useMemo(
     () =>
@@ -175,11 +269,14 @@ export default function App() {
       method: PaymentMethod,
       accountName: string,
       accountNumber: string,
-      trx: string
+      trx: string,
+      planId: string,
+      proofImageDataUrl?: string
     ): Promise<string | null> => {
       if (!currentUser) return 'Please sign in first.';
-      if (!Number.isFinite(amount) || amount < 100 || amount > 5000) {
-        return 'Enter a deposit amount between Rs. 100 and Rs. 5,000.';
+      const plan = INVESTMENT_PLANS.find((p) => p.id === planId);
+      if (!plan || plan.amount !== amount) {
+        return 'Select a valid investment plan (Rs. 100 – Rs. 5,000) to deposit.';
       }
       const trimmedName = accountName.trim();
       if (!trimmedName) {
@@ -190,19 +287,27 @@ export default function App() {
         return 'Enter a valid full account or mobile number (at least 10 digits).';
       }
       const trimmedTrx = trx.trim();
-      if (!trimmedTrx) {
-        return 'Enter the transaction ID or reference.';
-      }
+      const infoText = (
+        trimmedTrx
+          ? `Plan: ${plan.name} | TRX: ${trimmedTrx}`
+          : `Plan: ${plan.name}`
+      ).slice(0, 200);
       try {
         await submitDepositFirestore(currentUser, {
-          amount,
+          amount: plan.amount,
           method,
           accountName: trimmedName,
           accountNumber: trimmedNumber,
-          trx: trimmedTrx,
+          trx: infoText,
+          proofImageDataUrl,
         });
         await refreshWorkspace(currentUser);
-        showToast('success', 'Deposit request sent to admin for approval.');
+        showToast(
+          'success',
+          proofImageDataUrl
+            ? `Deposit request and payment screenshot for ${plan.name} (Rs. ${plan.amount.toLocaleString('en-PK')}) sent to admin.`
+            : `Deposit request for ${plan.name} (Rs. ${plan.amount.toLocaleString('en-PK')}) sent to admin for approval.`
+        );
         return null;
       } catch (err) {
         return err instanceof Error
@@ -274,49 +379,29 @@ export default function App() {
     [currentUser, refreshWorkspace, showToast]
   );
 
-  const handleSaveRate = useCallback(
-    async (newRate: number): Promise<string | null> => {
-      if (!currentUser) return 'Authentication required.';
-      if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) {
-        return 'Enter percentage from 0 to 100.';
+  const handlePurchasePlan = useCallback(
+    async (planId: string): Promise<string | null> => {
+      if (!currentUser) return 'Please sign in first.';
+      const plan = INVESTMENT_PLANS.find((p) => p.id === planId);
+      if (!plan) {
+        return 'Selected plan is not available.';
+      }
+      if (data.balance < plan.amount) {
+        return `Insufficient balance. Deposit at least Rs. ${(plan.amount - data.balance).toFixed(2)} more to buy ${plan.name}.`;
       }
       try {
-        await saveRateFirestore(newRate);
+        await purchasePlanFirestore(currentUser, planId);
         await refreshWorkspace(currentUser);
         showToast(
           'success',
-          `Daily profit percentage updated to ${newRate}%. Automatic payouts continue at this rate.`
+          `${plan.name} purchased! Automatic ${plan.dailyRate}% daily profit (Rs. ${plan.dailyProfit.toFixed(2)}/day) runs for 90 days.`
         );
         return null;
       } catch (err) {
-        return err instanceof Error ? err.message : 'Could not update rate.';
+        return err instanceof Error ? err.message : 'Could not purchase plan.';
       }
     },
-    [currentUser, refreshWorkspace, showToast]
-  );
-
-  const handleToggleAutoProfit = useCallback(
-    async (enabled: boolean) => {
-      if (!currentUser) return;
-      try {
-        await toggleAutoProfitFirestore(enabled);
-        await refreshWorkspace(currentUser);
-        showToast(
-          'success',
-          enabled
-            ? 'Automatic daily profit enabled.'
-            : 'Automatic daily profit paused.'
-        );
-      } catch (err) {
-        showToast(
-          'error',
-          err instanceof Error
-            ? err.message
-            : 'Could not update automatic profit setting.'
-        );
-      }
-    },
-    [currentUser, refreshWorkspace, showToast]
+    [currentUser, data.balance, refreshWorkspace, showToast]
   );
 
   const handleAddAdminAccount = useCallback(
@@ -377,7 +462,9 @@ export default function App() {
         await refreshWorkspace(currentUser);
         showToast(
           'success',
-          `${type} request approved and recorded in Transaction History.`
+          type === 'Deposit'
+            ? 'Deposit approved! Plan-wise deposits automatically activate and lock for 90 days.'
+            : 'Withdrawal request approved and recorded in Transaction History.'
         );
       } catch (err) {
         showToast(
@@ -422,8 +509,19 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4 text-xs text-slate-500">
-        Connecting to Invest Pro cloud database...
+      <div className="auth-backdrop flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center text-white">
+        <span
+          aria-hidden="true"
+          className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#126BBA] to-[#087C52] font-display text-base font-bold text-white shadow-md"
+        >
+          IP
+        </span>
+        <p className="font-display text-base font-semibold tracking-tight">
+          Invest Pro
+        </p>
+        <p className="text-xs text-sky-100/80">
+          Opening your account workspace...
+        </p>
       </div>
     );
   }
@@ -431,7 +529,12 @@ export default function App() {
   if (!currentUser) {
     return (
       <>
-        <AuthGate onAuthenticated={handleAuthenticated} />
+        <AuthGate
+          onAuthenticated={handleAuthenticated}
+          unverifiedUser={unverifiedUser}
+          onPendingVerification={(user) => setUnverifiedUser(user)}
+          onVerifiedRefresh={handleVerifiedRefresh}
+        />
         <OfflineIndicator />
       </>
     );
@@ -439,10 +542,10 @@ export default function App() {
 
   const isAdmin = currentUser.role === 'admin';
   const effectiveSection: NavSection =
-    !isAdmin && activeSection === 'admin' ? 'dashboard' : activeSection;
+    !isAdmin && activeSection === 'admin' ? 'plans' : activeSection;
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-slate-900">
+    <div className="app-canvas-bg flex min-h-screen text-slate-900">
       <Sidebar
         activeSection={effectiveSection}
         onSelectSection={setActiveSection}
@@ -457,13 +560,16 @@ export default function App() {
         <TopBar
           activeSection={effectiveSection}
           onOpenMobile={() => setMobileOpen(true)}
-          onNewDeposit={() => setActiveSection('transfers')}
+          onNewDeposit={() => {
+            setTransferMode('deposit');
+            setActiveSection('transfers');
+          }}
           onOpenShare={() => setActiveSection('share')}
           onOpenAdmin={() => setActiveSection('admin')}
           isAdmin={isAdmin}
         />
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-28 sm:px-6 lg:px-8">
           <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
           {loadingData && data.requests.length === 0 && (
@@ -484,19 +590,64 @@ export default function App() {
           {effectiveSection === 'transfers' && (
             <TransfersView
               balance={data.balance}
-              rate={data.rate}
-              autoProfitEnabled={data.autoProfitEnabled}
+              lockedPrincipal={data.activePrincipal}
               adminAccounts={data.adminAccounts}
               pendingRequests={pendingRequests}
               isAdmin={isAdmin}
+              initialPlanId={depositPlanId}
+              initialMode={transferMode}
+              onModeChange={setTransferMode}
               onSubmitDeposit={handleSubmitDeposit}
               onSubmitWithdrawal={handleSubmitWithdrawal}
               onOpenAdmin={() => setActiveSection('admin')}
             />
           )}
 
-          {effectiveSection === 'calculator' && (
-            <CalculatorView rate={data.rate} balance={data.balance} />
+          {effectiveSection === 'plans' && (
+            <PlansView
+              balance={data.balance}
+              purchasedPlans={data.purchasedPlans}
+              isAdmin={isAdmin}
+              onPurchasePlan={handlePurchasePlan}
+              onGoToDeposit={(planId) => {
+                setDepositPlanId(planId);
+                setTransferMode('deposit');
+                setActiveSection('transfers');
+              }}
+              onGoToWithdraw={() => {
+                setTransferMode('withdraw');
+                setActiveSection('transfers');
+              }}
+            />
+          )}
+
+          {effectiveSection === 'wallet' && (
+            <WalletView
+              data={data}
+              isAdmin={isAdmin}
+              onPurchasePlan={handlePurchasePlan}
+              onGoToDeposit={(planId) => {
+                setDepositPlanId(planId);
+                setTransferMode('deposit');
+                setActiveSection('transfers');
+              }}
+              onGoToWithdraw={() => {
+                setTransferMode('withdraw');
+                setActiveSection('transfers');
+              }}
+              onGoToPlans={() => setActiveSection('plans')}
+            />
+          )}
+
+          {effectiveSection === 'profile' && (
+            <ProfileView
+              currentUser={currentUser}
+              balance={data.balance}
+              lockedPrincipal={data.activePrincipal}
+              onNavigate={setActiveSection}
+              onUpdateProfile={handleUpdateProfile}
+              onSignOut={() => void handleSignOut()}
+            />
           )}
 
           {effectiveSection === 'share' && (
@@ -539,12 +690,9 @@ export default function App() {
 
           {effectiveSection === 'admin' && isAdmin && (
             <AdminView
-              adminEmail={currentUser.email ?? ''}
+              adminEmail={currentUser.email ?? currentUser.phone ?? ''}
               usersCount={adminOverview?.usersCount ?? 0}
-              rate={adminOverview?.rate ?? data.rate}
-              autoProfitEnabled={
-                adminOverview?.autoProfitEnabled ?? data.autoProfitEnabled
-              }
+              activePlansCount={adminOverview?.activePlansCount ?? 0}
               totalUserBalances={
                 adminOverview?.totalUserBalances ?? data.balance
               }
@@ -558,8 +706,7 @@ export default function App() {
               requests={adminOverview?.requests ?? data.requests}
               helpMessages={adminOverview?.help ?? data.help}
               profits={adminOverview?.profits ?? data.profits}
-              onSaveRate={handleSaveRate}
-              onToggleAutoProfit={handleToggleAutoProfit}
+              userPlans={adminOverview?.userPlans ?? data.purchasedPlans}
               onAddAdminAccount={handleAddAdminAccount}
               onRemoveAdminAccount={handleRemoveAdminAccount}
               onApproveRequest={handleApproveRequest}
@@ -569,6 +716,10 @@ export default function App() {
           )}
         </main>
       </div>
+      <BottomNav
+        activeSection={effectiveSection}
+        onSelectSection={setActiveSection}
+      />
       <OfflineIndicator />
     </div>
   );

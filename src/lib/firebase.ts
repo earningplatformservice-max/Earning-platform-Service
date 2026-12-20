@@ -1,17 +1,17 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  FacebookAuthProvider,
+  getAuth,
+  GoogleAuthProvider,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const ADMIN_EMAILS = [
-  'h82001999@gmail.com',
-  'earningplatformservice@gmail.com',
-] as const;
+export const ADMIN_EMAIL = 'earningplatformservice@gmail.com';
 
 export function isBootstrappedAdminEmail(email?: string | null): boolean {
   if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  return (ADMIN_EMAILS as readonly string[]).includes(normalized);
+  return email.trim().toLowerCase() === ADMIN_EMAIL;
 }
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -21,6 +21,8 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const facebookProvider = new FacebookAuthProvider();
+facebookProvider.addScope('email');
 export { app };
 
 export enum OperationType {
